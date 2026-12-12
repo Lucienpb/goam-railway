@@ -1,0 +1,103 @@
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import streamlit as st
+
+from admin.data_manager_page import show_data_manager_page
+from admin.user_data_page import show_user_data_page
+from apps.pairing_app import run as run_pairing_app
+from apps.scores_app import run_scores_app
+from auth.admin_page import show_admin_page
+from auth.auth import get_user
+from auth.login_page import show_login_page
+from auth.profile_page import show_profile_page
+from utils.handicap_calculator import load_course_data, render_course_tee_selector, calculate_course_handicap
+from utils.storage import initialize
+
+
+st.set_page_config(page_title="GOAM Admin", page_icon="⛳", layout="wide")
+
+
+@st.cache_resource
+def initialize_storage():
+    initialize()
+    return True
+
+
+try:
+    initialize_storage()
+except Exception as exc:
+    st.error(f"Cannot initialize PostgreSQL: {exc}")
+    st.stop()
+
+if not st.session_state.get("authenticated"):
+    show_login_page()
+    st.stop()
+
+last_activity = st.session_state.get("last_activity")
+if last_activity is None or datetime.now() - last_activity > timedelta(hours=1):
+    st.session_state.clear()
+    st.rerun()
+st.session_state.last_activity = datetime.now()
+
+user = get_user(st.session_state.email)
+if not user or not user.get("verified"):
+    st.session_state.clear()
+    st.warning("Your account is no longer available.")
+    st.stop()
+role = user.get("role", "member")
+st.session_state.role = role
+
+st.sidebar.image(str(Path(__file__).parent / "assets" / "goam_logo.png"), width="stretch")
+pages = {
+    "My Profile": "profile",
+    "Leaderboards": "leaderboards",
+    "Scorecards": "scorecards",
+    "Poster Scoreboard": "poster",
+    "Handicap Calculator": "handicap",
+    "Pairing Matrix": "matrix",
+}
+if role == "admin":
+    pages.update({
+        "4-Ball Generation": "generator",
+        "User Management": "users",
+        "Data Manager": "data",
+        "User Data": "user_data",
+    })
+for label, page in pages.items():
+    if st.sidebar.button(label, key=f"page_{page}"):
+        st.session_state.page = page
+if st.sidebar.button("Logout"):
+    st.session_state.clear()
+    st.rerun()
+
+page = st.session_state.get("page", "profile")
+if page not in pages.values():
+    page = "profile"
+if page == "profile":
+    show_profile_page(st.session_state.email)
+elif page == "leaderboards":
+    run_scores_app("leaderboards")
+elif page == "scorecards":
+    run_scores_app("scorecards")
+elif page == "poster":
+    run_scores_app("scoreboard_poster")
+elif page in ("matrix", "generator"):
+    run_pairing_app(page)
+elif page == "handicap":
+    st.header("Handicap Calculator")
+    index = st.number_input("Handicap Index", min_value=0.0, max_value=54.0, step=0.1)
+    course_data = load_course_data()
+    if course_data is not None and not course_data.empty:
+        _, _, tee = render_course_tee_selector(course_data, "calc")
+        if tee is not None:
+            handicap = calculate_course_handicap(index, tee["Slope Rating"], tee["Course Rating"], tee["Par"])
+            st.metric("Course Handicap", round(handicap) if handicap is not None else "N/A")
+    else:
+        st.info("Import course data in Data Manager.")
+elif page == "users":
+    show_admin_page(st.session_state.email)
+elif page == "data":
+    show_data_manager_page()
+elif page == "user_data":
+    show_user_data_page()

@@ -1,0 +1,176 @@
+import json
+import io
+import os
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+
+import bcrypt
+import psycopg
+from PIL import Image
+from psycopg.conninfo import make_conninfo
+
+from auth.auth import authenticate, change_password, create_user, get_photo, get_user, reset_password, update_user
+from migrate import load_import, migrate
+from utils.storage import ConcurrentUpdateError, document_name, read_document, update_document, write_document
+
+
+def make_source(path):
+    documents = {
+        "course_data.json": {"Course": {"tees": {"Tee": {"slope": 113, "rating": 72, "par": 72}}}},
+        "players.json": [{"name": "Test Player", "email": "admin@example.test",
+                          "team": "Team", "membership": "1234", "handicap_index": 12}],
+        "pairings.json": {"Jan'26": {"course": "Course", "fourballs": [
+            {"fourball": 1, "players": ["Test Player"]}
+        ]}},
+        "goam_scores.json": {"Jan'26": {"course": "Course", "players": [
+            {"name": "Test Player", "strokes": 90, "ips": 30, "team": "Team"}
+        ]}},
+        "scorecard_template.json": [{"Name": "", "IPS": ""}],
+        "user.json": {
+            "Admin@Example.Test": {
+                "password_hash": bcrypt.hashpw(b"old-password", bcrypt.gensalt(rounds=4)).decode(),
+                "password": "discard this legacy field",
+                "role": "admin",
+                "verified": True,
+            }
+        },
+    }
+    for name, value in documents.items():
+        (path / name).write_text(json.dumps(value), encoding="utf-8")
+    (path / "profile_photos").mkdir()
+    image = io.BytesIO()
+    Image.new("RGB", (2, 2), "white").save(image, format="JPEG")
+    (path / "profile_photos" / "admin@example.test.jpg").write_bytes(image.getvalue())
+
+
+class ImportValidationTests(unittest.TestCase):
+    def test_import_preserves_accounts_and_removes_legacy_password(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            make_source(path)
+            documents, users = load_import(path)
+            self.assertEqual(len(documents), 5)
+            self.assertEqual(users["admin@example.test"][1], (path / "profile_photos" / "admin@example.test.jpg").read_bytes())
+            self.assertNotIn("password", users["admin@example.test"][0])
+
+    def test_import_rejects_duplicate_accounts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            make_source(path)
+            users = json.loads((path / "user.json").read_text())
+            users["admin@example.test"] = users["Admin@Example.Test"]
+            (path / "user.json").write_text(json.dumps(users), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                load_import(path)
+
+    def test_import_converts_legacy_nan_to_null(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            make_source(path)
+            (path / "goam_scores.json").write_text('{"Jan": {"fines": NaN}}', encoding="utf-8")
+            documents, _ = load_import(path)
+            self.assertIsNone(documents["data/goam_scores.json"]["Jan"]["fines"])
+
+    def test_import_rejects_infinity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            make_source(path)
+            (path / "goam_scores.json").write_text('{"Jan": {"fines": Infinity}}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Infinity"):
+                load_import(path)
+
+    def test_rejects_invalid_document_paths(self):
+        for path in ("../data/users.json", "data/../user.json", "/data/user.json"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                document_name(path)
+
+
+@unittest.skipUnless(os.environ.get("GOAM_TEST_DATABASE_URL"), "requires disposable PostgreSQL")
+class PostgresTests(unittest.TestCase):
+    def setUp(self):
+        self.original_url = os.environ.get("DATABASE_URL")
+        self.test_url = os.environ["GOAM_TEST_DATABASE_URL"]
+        self.schema = "goam_test_" + uuid.uuid4().hex
+        with psycopg.connect(self.test_url, autocommit=True) as conn:
+            conn.execute(psycopg.sql.SQL("CREATE SCHEMA {}").format(psycopg.sql.Identifier(self.schema)))
+        os.environ["DATABASE_URL"] = make_conninfo(self.test_url, options=f"-c search_path={self.schema}")
+
+    def tearDown(self):
+        if self.original_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = self.original_url
+        with psycopg.connect(self.test_url, autocommit=True) as conn:
+            conn.execute(psycopg.sql.SQL("DROP SCHEMA {} CASCADE").format(psycopg.sql.Identifier(self.schema)))
+
+    def test_full_import_and_database_workflows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            make_source(path)
+            migrate(path)
+            self.assertEqual(get_photo("admin@example.test"), (path / "profile_photos" / "admin@example.test.jpg").read_bytes())
+            self.assertNotIn("password", get_user("admin@example.test"))
+            self.assertIsNotNone(authenticate("ADMIN@example.test", "old-password")[0])
+            with self.assertRaisesRegex(RuntimeError, "not empty"):
+                migrate(path)
+
+        data, version = read_document("data/players.json")
+        self.assertEqual(data[0]["name"], "Test Player")
+        write_document("data/players.json", data, version)
+        with self.assertRaises(ConcurrentUpdateError):
+            write_document("data/players.json", [], version)
+        update_document("data/goam_scores.json", lambda scores: {**scores, "Jan": {"players": []}}, {})
+        self.assertIn("Jan", read_document("data/goam_scores.json")[0])
+
+        create_user("member@example.test", "password-123", "member")
+        change_password("member@example.test", "password-123", "another-password")
+        self.assertIsNone(authenticate("member@example.test", "password-123")[0])
+        self.assertIsNotNone(authenticate("member@example.test", "another-password")[0])
+        reset_password("member@example.test", "reset-password")
+        self.assertIsNotNone(authenticate("member@example.test", "reset-password")[0])
+        for _ in range(5):
+            self.assertIsNone(authenticate("member@example.test", "wrong")[0])
+        self.assertIn("Too many", authenticate("member@example.test", "reset-password")[1])
+
+    def test_streamlit_login_and_main_pages(self):
+        from streamlit.testing.v1 import AppTest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            make_source(path)
+            migrate(path)
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+        self.assertFalse(app.exception)
+        app.text_input[0].set_value("admin@example.test")
+        app.text_input[1].set_value("old-password")
+        app.button[0].click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.session_state["authenticated"])
+        for label in ("Leaderboards", "Scorecards", "Poster Scoreboard",
+                      "Handicap Calculator", "Pairing Matrix", "4-Ball Generation",
+                      "User Management", "Data Manager", "User Data"):
+            with self.subTest(page=label):
+                button = next(button for button in app.sidebar.button if button.label == label)
+                button.click().run()
+                self.assertFalse(app.exception, f"{label}: {app.exception}")
+
+        write_document("data/generated_scorecard.json", {
+            "month_key": "Feb'26",
+            "course": "Course",
+            "scorecard": [{"Name": "Test Player", "Fourball": 1, "Strokes": 88, "IPS": 32, "LIV": "Team"}],
+        }, None)
+        next(button for button in app.sidebar.button if button.label == "Scorecards").click().run()
+        next(button for button in app.button if button.label == "Publish generated scorecard to GOAM scores").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(read_document("data/goam_scores.json")[0]["Feb'26"]["players"][0]["ips"], 32)
+
+        update_user("admin@example.test", lambda user: user.update(role="member"))
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertNotIn("Data Manager", [button.label for button in app.sidebar.button])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,95 @@
+import io
+
+import streamlit as st
+from PIL import Image, UnidentifiedImageError
+
+from auth.auth import change_password, get_photo, get_player_name, get_user, save_photo, update_user
+from backend.goam_calculator import GOAMCalculator
+from utils.json_utils import load_json
+
+
+def show_profile_page(email):
+    user = get_user(email)
+    if user is None:
+        st.error("User not found.")
+        return
+    player_name = get_player_name(email, user)
+    photo = get_photo(email)
+    if photo:
+        st.image(photo, width=100)
+    st.title(f"Profile of {player_name}" if player_name else "My Profile")
+    st.write(f"Email: {email} | Role: {user.get('role', 'member')}")
+
+    st.subheader("My GOAM Stats")
+    if player_name:
+        players = load_json("data/players.json")
+        player = next(
+            (p for p in players if p.get("name", "").lower() == player_name.lower()), {}
+        )
+        st.write(f"HNA Membership: {player.get('membership', 'N/A')} | "
+                 f"Handicap Index Cap: {player.get('handicap_index', 'N/A')} | "
+                 f"LIV Team: {player.get('team', 'N/A')}")
+        season = GOAMCalculator.build_from_json(load_json("data/goam_scores.json"))
+        if not season.empty:
+            rounds = season[season["Name"].str.lower() == player_name.lower()]
+            if not rounds.empty:
+                max_ips = season.groupby("Course")["IPS"].transform("max")
+                min_ips = season.groupby("Course")["IPS"].transform("min")
+                matching = season["Name"].str.lower() == player_name.lower()
+                wins = int((matching & (season["IPS"] == max_ips)).sum())
+                ox_count = int((matching & (season["IPS"] == min_ips)).sum())
+                leaderboard = season.groupby("Name")["IPS"].sum().sort_values(ascending=False)
+                position = next(i for i, name in enumerate(leaderboard.index, 1)
+                                if name.lower() == player_name.lower())
+                st.write(f"Rounds: {len(rounds)} | Average IPS: {rounds['IPS'].mean():.1f} | "
+                         f"Average strokes: {rounds['Strokes'].mean():.1f}")
+                st.write(f"Games won: {wins} | Log position: {position} | OX Nau: {ox_count}")
+            else:
+                st.info("No GOAM rounds found for your profile.")
+        else:
+            st.info("No GOAM rounds found for your profile.")
+    else:
+        st.info("No player is linked to your account.")
+
+    st.subheader("Profile Photo")
+    uploaded = st.file_uploader("Upload a photo", type=["jpg", "jpeg", "png"])
+    if uploaded is not None and st.button("Save photo"):
+        try:
+            image = uploaded.getvalue()
+            if len(image) > 5 * 1024 * 1024:
+                raise ValueError("Photo must be at most 5 MB.")
+            with Image.open(io.BytesIO(image)) as parsed:
+                parsed.verify()
+            save_photo(email, image)
+        except (UnidentifiedImageError, OSError, ValueError) as exc:
+            st.error(f"Could not save photo: {exc}")
+        else:
+            st.success("Photo saved.")
+            st.rerun()
+
+    st.subheader("Update Profile Details")
+    with st.form("profile"):
+        name = st.text_input("Full Name", value=user.get("name", ""))
+        phone = st.text_input("Phone Number", value=user.get("phone", ""))
+        save = st.form_submit_button("Save Profile")
+    if save:
+        update_user(email, lambda record: record.update(name=name, phone=phone))
+        st.success("Profile updated.")
+        st.rerun()
+
+    st.subheader("Change Password")
+    with st.form("change_password"):
+        current = st.text_input("Current password", type="password")
+        new = st.text_input("New password", type="password")
+        confirm = st.text_input("Confirm password", type="password")
+        change = st.form_submit_button("Update Password")
+    if change:
+        if new != confirm:
+            st.error("Passwords do not match.")
+        else:
+            try:
+                change_password(email, current, new)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.success("Password changed.")

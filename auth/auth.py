@@ -1,0 +1,157 @@
+import re
+from datetime import datetime, timezone
+
+import bcrypt
+from psycopg.types.json import Jsonb
+
+from utils.storage import connect, read_document
+
+
+def normalize_email(email):
+    return email.strip().lower()
+
+
+def valid_email(email):
+    return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email))
+
+
+def validate_password(password):
+    if len(password) < 8 or len(password.encode("utf-8")) > 72:
+        raise ValueError("Password must be at least 8 characters and at most 72 UTF-8 bytes.")
+
+
+def get_user(email):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT data FROM goam_users WHERE email = %s",
+            (normalize_email(email),),
+        ).fetchone()
+    return row[0] if row else None
+
+
+def list_users():
+    with connect() as conn:
+        return dict(conn.execute("SELECT email, data FROM goam_users ORDER BY email").fetchall())
+
+
+def update_user(email, update):
+    email = normalize_email(email)
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT data FROM goam_users WHERE email = %s FOR UPDATE", (email,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("User not found")
+        user = row[0]
+        update(user)
+        user["updated_at"] = datetime.now(timezone.utc).isoformat()
+        conn.execute("UPDATE goam_users SET data = %s WHERE email = %s", (Jsonb(user), email))
+
+
+def create_user(email, password, role):
+    email = normalize_email(email)
+    if not valid_email(email) or role not in ("admin", "member"):
+        raise ValueError("Provide a valid email and role.")
+    validate_password(password)
+    user = {
+        "password_hash": bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=12)).decode(),
+        "role": role,
+        "verified": True,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    with connect() as conn:
+        result = conn.execute(
+            "INSERT INTO goam_users (email, data) VALUES (%s, %s) "
+            "ON CONFLICT DO NOTHING RETURNING email", (email, Jsonb(user))
+        ).fetchone()
+        if result is None:
+            raise ValueError("User already exists.")
+
+
+def delete_user(email):
+    with connect() as conn:
+        conn.execute("DELETE FROM goam_users WHERE email = %s", (normalize_email(email),))
+        conn.execute("DELETE FROM goam_login_attempts WHERE email = %s", (normalize_email(email),))
+
+
+def verify_password(password, password_hash):
+    try:
+        return bcrypt.checkpw(password.encode(), password_hash.encode())
+    except (ValueError, TypeError):
+        return False
+
+
+def authenticate(email, password):
+    email = normalize_email(email)
+    with connect() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (email,))
+        attempt = conn.execute(
+            "SELECT failed, last_fail > now() - interval '5 minutes' "
+            "FROM goam_login_attempts WHERE email = %s", (email,)
+        ).fetchone()
+        if attempt and attempt[0] >= 5 and attempt[1]:
+            return None, "Too many failed attempts. Try again after five minutes."
+        row = conn.execute("SELECT data FROM goam_users WHERE email = %s", (email,)).fetchone()
+        user = row[0] if row else None
+        if not user or not user.get("verified") or not verify_password(password, user.get("password_hash", "")):
+            conn.execute(
+                "INSERT INTO goam_login_attempts (email, failed, last_fail) VALUES (%s, 1, now()) "
+                "ON CONFLICT (email) DO UPDATE SET failed = CASE "
+                "WHEN goam_login_attempts.last_fail <= now() - interval '5 minutes' THEN 1 "
+                "ELSE goam_login_attempts.failed + 1 END, last_fail = now()", (email,)
+            )
+            return None, "Invalid credentials or account not verified."
+        conn.execute("DELETE FROM goam_login_attempts WHERE email = %s", (email,))
+        return user, None
+
+
+def change_password(email, old_password, new_password):
+    validate_password(new_password)
+
+    def change(user):
+        if not verify_password(old_password, user.get("password_hash", "")):
+            raise ValueError("Current password is incorrect.")
+        user["password_hash"] = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt(rounds=12)).decode()
+
+    update_user(email, change)
+
+
+def reset_password(email, new_password):
+    validate_password(new_password)
+    hashed = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt(rounds=12)).decode()
+    update_user(email, lambda user: user.update(password_hash=hashed))
+
+
+def get_player_name(email, user):
+    if user.get("name"):
+        return user["name"]
+    players, _ = read_document("data/players.json")
+    email = normalize_email(email)
+    for player in players or []:
+        if normalize_email(player.get("email", "")) == email:
+            return player.get("name")
+    prefix = email.split("@")[0]
+    for player in players or []:
+        name = player.get("name", "")
+        aliases = name.lower().split() + [
+            str(player.get(f"Nick{i}") or "").strip().lower() for i in range(1, 5)
+        ]
+        if any(alias and (prefix.startswith(alias) or alias.startswith(prefix)) for alias in aliases):
+            return name
+    return None
+
+
+def get_photo(email):
+    with connect() as conn:
+        row = conn.execute("SELECT photo FROM goam_users WHERE email = %s", (normalize_email(email),)).fetchone()
+    return bytes(row[0]) if row and row[0] is not None else None
+
+
+def save_photo(email, photo):
+    with connect() as conn:
+        result = conn.execute(
+            "UPDATE goam_users SET photo = %s WHERE email = %s RETURNING email",
+            (photo, normalize_email(email)),
+        ).fetchone()
+        if result is None:
+            raise ValueError("User not found.")

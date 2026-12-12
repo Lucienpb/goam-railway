@@ -1,0 +1,67 @@
+# GOAM on Railway with PostgreSQL
+
+This is a separate deployment. The existing app and its data are unchanged.
+The Railway version stores accounts, photos, login attempts, courses, players,
+pairings and scorecards in PostgreSQL. Existing document-shaped data is stored
+as JSONB; it is not a normalized relational schema. Exports are generated in
+memory.
+
+The Hugging Face AI chat and remote handicap lookup/batch features are not
+included. The manual handicap calculator remains. Email verification and
+password reset links are not configured; administrators create verified accounts
+and reset passwords in User Management.
+
+## Deploy
+
+1. Create a Railway project with a PostgreSQL service and an application
+   service from this repository. Set the application's root directory to
+   `railway_postgres` so Railway builds its `Dockerfile`.
+2. Set the application's `DATABASE_URL` to the PostgreSQL service's
+   `DATABASE_URL` reference. Railway supplies `PORT`; the container binds to it.
+3. Generate a public domain for the application service. Run one instance
+   initially. The app creates its tables on startup, but no accounts are
+   provisioned automatically.
+4. Import your existing data once, as described below, then sign in using an
+   imported verified admin account. Never place the database URL in source code.
+
+## One-time import
+
+Back up the database and source files first. The importer refuses a nonempty
+database, imports in one transaction, preserves bcrypt password hashes, and
+does not copy login attempts, verification/reset tokens, or the legacy
+`password` field. Existing `.jpg` profile photos are imported for matching
+accounts. It requires `user.json`, `course_data.json`, `players.json`,
+`pairings.json`, `goam_scores.json`, and `scorecard_template.json`; it also
+imports `generated_scorecard.json` and `goam_rounds.json` when present.
+Legacy `NaN` values are imported as JSON `null` because PostgreSQL does not
+support `NaN` in JSON. At least one imported admin must already be verified.
+
+Run the import from a trusted machine that can reach the Railway database.
+Use Railway's public TCP proxy connection URL when running outside Railway's
+private network, and keep it secret. In PowerShell, from this folder:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+$env:DATABASE_URL = '<Railway PostgreSQL public connection URL>'
+.\.venv\Scripts\python migrate.py --data-dir ..\data
+```
+
+Alternatively, execute the importer in a trusted Railway environment with
+access to both the source data and the private `DATABASE_URL`. Source data
+is deliberately not bundled with this version.
+
+## Local development
+
+Use Python 3.11 and a PostgreSQL database. Set `DATABASE_URL`, run the import
+above, and start with `streamlit run app.py` from this folder. Set up regular
+PostgreSQL backups before using the Railway deployment for live data.
+Avoid simultaneous edits of the same generated scorecard: it is a shared
+document and a later save can overwrite another user's edits.
+
+## Verification
+
+`python -m unittest discover -s tests` runs focused tests. PostgreSQL
+integration tests require `GOAM_TEST_DATABASE_URL` pointing to a **disposable
+empty database**; they create and remove test data. Never use a production
+database for tests.
