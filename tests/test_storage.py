@@ -13,7 +13,16 @@ import psycopg
 from PIL import Image
 from psycopg.conninfo import make_conninfo
 
-from auth.auth import authenticate, change_password, create_user, get_photo, get_user, reset_password, update_user
+from auth.auth import (
+    authenticate,
+    change_password,
+    create_user,
+    get_photo,
+    get_user,
+    register_user,
+    reset_password,
+    update_user,
+)
 from migrate import load_import, migrate
 from utils.storage import ConcurrentUpdateError, document_name, read_document, update_document, write_document
 
@@ -130,6 +139,79 @@ class NavigationTests(unittest.TestCase):
                 self.assertEqual(batch_mock.call_count, 1)
 
 
+class RegistrationTests(unittest.TestCase):
+    def test_registration_creates_unverified_member_account(self):
+        from auth.auth import verify_password
+
+        conn_patch = patch("auth.auth.connect")
+        conn = conn_patch.start()
+        self.addCleanup(conn_patch.stop)
+        conn.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (
+            "new@example.test",
+        )
+        register_user(" New Member ", "NEW@example.test", "password-123")
+        query, params = conn.return_value.__enter__.return_value.execute.call_args.args
+        account = params[1].obj
+        self.assertIn("ON CONFLICT DO NOTHING", query)
+        self.assertEqual(params[0], "new@example.test")
+        self.assertEqual(account["name"], "New Member")
+        self.assertEqual(account["role"], "member")
+        self.assertFalse(account["verified"])
+        self.assertTrue(verify_password("password-123", account["password_hash"]))
+
+    def test_registration_rejects_duplicate_and_invalid_values(self):
+        conn_patch = patch("auth.auth.connect")
+        conn = conn_patch.start()
+        self.addCleanup(conn_patch.stop)
+        conn.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = None
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            register_user("Member", "member@example.test", "password-123")
+        conn.assert_called_once()
+
+        for values in (
+            ("", "member@example.test", "password-123"),
+            ("Member", "invalid-email", "password-123"),
+            ("Member", "member@example.test", "short"),
+        ):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                register_user(*values)
+
+    def test_registration_form_requires_matching_passwords_and_shows_pending_status(self):
+        from streamlit.testing.v1 import AppTest
+        from auth import login_page
+
+        with patch.object(login_page, "register_user") as register:
+            app = AppTest.from_string(
+                "from auth.login_page import show_login_page\nshow_login_page()"
+            ).run()
+            self.assertFalse(app.exception)
+            self.assertEqual([title.value for title in app.title], ["GOAM Login"])
+
+            def fill_registration(password, confirmation):
+                values = {
+                    "register_email": "new@example.test",
+                    "register_password": password,
+                    "register_password_confirm": confirmation,
+                }
+                for widget in app.text_input:
+                    if widget.key in values:
+                        widget.set_value(values[widget.key])
+                    elif widget.label == "Full Name":
+                        widget.set_value("New Member")
+
+            fill_registration("password-123", "different-password")
+            next(button for button in app.button if button.label == "Create Account").click().run()
+            self.assertFalse(app.exception)
+            register.assert_not_called()
+            self.assertIn("Passwords do not match.", [error.value for error in app.error])
+
+            fill_registration("password-123", "password-123")
+            next(button for button in app.button if button.label == "Create Account").click().run()
+            self.assertFalse(app.exception)
+            register.assert_called_once_with("New Member", "new@example.test", "password-123")
+            self.assertTrue(any("administrator must approve" in message.value for message in app.success))
+
+
 @unittest.skipUnless(os.environ.get("GOAM_TEST_DATABASE_URL"), "requires disposable PostgreSQL")
 class PostgresTests(unittest.TestCase):
     def setUp(self):
@@ -168,6 +250,13 @@ class PostgresTests(unittest.TestCase):
         self.assertIn("Jan", read_document("data/goam_scores.json")[0])
 
         create_user("member@example.test", "password-123", "member")
+        register_user("New Member", "new-member@example.test", "password-123")
+        pending_user, pending_error = authenticate("new-member@example.test", "password-123")
+        self.assertIsNone(pending_user)
+        self.assertIn("not verified", pending_error)
+        self.assertFalse(get_user("new-member@example.test")["verified"])
+        update_user("new-member@example.test", lambda user: user.update(verified=True))
+        self.assertIsNotNone(authenticate("new-member@example.test", "password-123")[0])
         change_password("member@example.test", "password-123", "another-password")
         self.assertIsNone(authenticate("member@example.test", "password-123")[0])
         self.assertIsNotNone(authenticate("member@example.test", "another-password")[0])

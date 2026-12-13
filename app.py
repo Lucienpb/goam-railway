@@ -17,7 +17,12 @@ from utils.handicap_calculator import load_course_data, render_course_tee_select
 from utils.storage import initialize
 
 
-st.set_page_config(page_title="GOAM Admin", page_icon="⛳", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(
+    page_title="GOAM Admin" if st.session_state.get("authenticated") else "GOAM Login",
+    page_icon="⛳",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 st.markdown("""
     <style>
     html, body, [class*="css"] { font-family: 'Segoe UI', sans-serif; }

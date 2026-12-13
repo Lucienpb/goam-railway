@@ -20,6 +20,16 @@ def validate_password(password):
         raise ValueError("Password must be at least 8 characters and at most 72 UTF-8 bytes.")
 
 
+def _insert_user(email, user):
+    with connect() as conn:
+        result = conn.execute(
+            "INSERT INTO goam_users (email, data) VALUES (%s, %s) "
+            "ON CONFLICT DO NOTHING RETURNING email", (email, Jsonb(user))
+        ).fetchone()
+        if result is None:
+            raise ValueError("An account with this email already exists.")
+
+
 def get_user(email):
     with connect() as conn:
         row = conn.execute(
@@ -59,13 +69,25 @@ def create_user(email, password, role):
         "verified": True,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    with connect() as conn:
-        result = conn.execute(
-            "INSERT INTO goam_users (email, data) VALUES (%s, %s) "
-            "ON CONFLICT DO NOTHING RETURNING email", (email, Jsonb(user))
-        ).fetchone()
-        if result is None:
-            raise ValueError("User already exists.")
+    _insert_user(email, user)
+
+
+def register_user(name, email, password):
+    name = name.strip()
+    email = normalize_email(email)
+    if not name or len(name) > 120 or any(ord(char) < 32 for char in name):
+        raise ValueError("Enter a name between 1 and 120 characters.")
+    if not valid_email(email):
+        raise ValueError("Enter a valid email address.")
+    validate_password(password)
+    user = {
+        "name": name,
+        "password_hash": bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=12)).decode(),
+        "role": "member",
+        "verified": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _insert_user(email, user)
 
 
 def delete_user(email):

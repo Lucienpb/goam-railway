@@ -13,8 +13,11 @@ lookup or batch and are not saved to PostgreSQL. A batch logs in once and search
 sequentially; results and errors are shown before download. Excel membership
 numbers should be stored as text to preserve leading zeroes.
 
-Email verification and password reset links are not configured; administrators
-create verified accounts and reset passwords in User Management.
+New users can register with their name, email and password. Registrations are
+created as unverified member accounts and require administrator approval in
+User Management before sign-in. Email verification and password reset links are
+not configured; administrators can also create verified accounts and reset
+passwords in User Management.
 
 ## Deploy
 
