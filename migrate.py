@@ -7,6 +7,7 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
+from utils.relational_documents import RELATIONAL_DOCUMENTS, write_relational_document
 from utils.storage import connect, initialize
 
 
@@ -70,12 +71,30 @@ def migrate(data_dir):
     documents, users = load_import(data_dir)
     initialize()
     with connect() as conn:
-        conn.execute("LOCK TABLE goam_documents, goam_users IN EXCLUSIVE MODE")
-        if conn.execute("SELECT EXISTS (SELECT 1 FROM goam_documents) OR "
-                        "EXISTS (SELECT 1 FROM goam_users)").fetchone()[0]:
+        conn.execute(
+            "LOCK TABLE goam_dataset_versions, goam_documents, goam_users, "
+            "goam_login_attempts, goam_handicap_lookup_runs IN EXCLUSIVE MODE"
+        )
+        if conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM goam_dataset_versions) OR "
+            "EXISTS (SELECT 1 FROM goam_documents) OR "
+            "EXISTS (SELECT 1 FROM goam_users) OR "
+            "EXISTS (SELECT 1 FROM goam_login_attempts) OR "
+            "EXISTS (SELECT 1 FROM goam_handicap_lookup_runs)"
+        ).fetchone()[0]:
             raise RuntimeError("Database is not empty. Import refused; existing data was not changed.")
         for name, data in documents.items():
-            conn.execute("INSERT INTO goam_documents (name, data) VALUES (%s, %s)", (name, Jsonb(data)))
+            if name in RELATIONAL_DOCUMENTS:
+                write_relational_document(conn, name, data)
+                conn.execute(
+                    "INSERT INTO goam_dataset_versions (name, version) VALUES (%s, 1)",
+                    (name,),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO goam_documents (name, data) VALUES (%s, %s)",
+                    (name, Jsonb(data)),
+                )
         for email, (user, photo) in users.items():
             conn.execute("INSERT INTO goam_users (email, data, photo) VALUES (%s, %s, %s)",
                          (email, Jsonb(user), photo))

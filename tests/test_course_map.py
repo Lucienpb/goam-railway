@@ -60,6 +60,7 @@ class CourseMapTests(unittest.TestCase):
             "Located": {"latitude": -33.9, "longitude": 18.4},
             "No coordinates": {"tees": {}},
             "Invalid": {"latitude": 95, "longitude": 18.4},
+            "Archived": {"archived": True},
         }
         markers, missing, invalid = build_course_markers(courses)
 

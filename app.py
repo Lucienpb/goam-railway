@@ -5,6 +5,7 @@ from pathlib import Path
 import streamlit as st
 
 from admin.data_manager_page import show_data_manager_page
+from admin.course_manager_page import show_course_manager_page
 from admin.user_data_page import show_user_data_page
 from apps.course_map import show_course_map
 from apps.pairing_app import run as run_pairing_app
@@ -96,6 +97,7 @@ if role == "admin":
     groups["⛳ Pairings"]["4-Ball Generation"] = "generator"
     groups["🛠️ Admin"] = {
         "User Management": "users",
+        "Course Manager": "course_manager",
         "Data Manager": "data",
         "User Data": "user_data",
     }
@@ -145,6 +147,8 @@ elif page == "handicap":
         st.info("Import course data in Data Manager.")
 elif page == "users":
     show_admin_page(st.session_state.email)
+elif page == "course_manager":
+    show_course_manager_page()
 elif page == "data":
     show_data_manager_page()
 elif page == "user_data":

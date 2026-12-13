@@ -30,6 +30,8 @@ def build_course_markers(course_data):
         if not isinstance(info, dict):
             invalid_count += 1
             continue
+        if info.get("archived"):
+            continue
         latitude_value = info.get("latitude")
         longitude_value = info.get("longitude")
         if _is_missing_coordinate(latitude_value) and _is_missing_coordinate(longitude_value):

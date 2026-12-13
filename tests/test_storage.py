@@ -108,6 +108,34 @@ class ImportValidationTests(unittest.TestCase):
                 document_name(path)
 
 
+class DatabaseUrlConfigurationTests(unittest.TestCase):
+    @patch("utils.storage.psycopg.connect")
+    @patch("utils.storage.config", return_value="postgresql://local-test")
+    def test_connect_falls_back_to_decouple_configuration(self, config_mock, connect_mock):
+        from utils.storage import connect
+
+        with patch.dict(os.environ, {"DATABASE_URL": ""}):
+            connect()
+
+        config_mock.assert_called_once_with("DATABASE_URL", default=None)
+        connect_mock.assert_called_once_with(
+            "postgresql://local-test", connect_timeout=10
+        )
+
+    @patch("utils.storage.psycopg.connect")
+    @patch("utils.storage.config")
+    def test_process_environment_takes_precedence(self, config_mock, connect_mock):
+        from utils.storage import connect
+
+        with patch.dict(os.environ, {"DATABASE_URL": "postgresql://process"}):
+            connect()
+
+        config_mock.assert_not_called()
+        connect_mock.assert_called_once_with(
+            "postgresql://process", connect_timeout=10
+        )
+
+
 class HandicapLookupStorageTests(unittest.TestCase):
     @patch("utils.storage.connect")
     def test_initialization_creates_lookup_history_table(self, connect_mock):

@@ -1,10 +1,10 @@
 # GOAM on Railway with PostgreSQL
 
 This is a separate deployment. The existing app and its data are unchanged.
-The Railway version stores accounts, photos, login attempts, courses, players,
-pairings and scorecards in PostgreSQL. Existing document-shaped data is stored
-as JSONB; it is not a normalized relational schema. Exports are generated in
-memory.
+The Railway version stores accounts, photos, login attempts, courses, tees,
+players, pairings, scores, and scorecard rows in PostgreSQL relational tables.
+JSONB attributes preserve flexible fields while the main entities and their
+relationships have queryable columns and keys. Exports are generated in memory.
 
 The Hugging Face AI chat is not included. Single-player handicap lookup and
 admin-only Excel batch lookup use a headless Chromium browser hosted on Railway
@@ -20,6 +20,9 @@ The Course Map uses optional `Latitude` and `Longitude` columns in
 course; they may be repeated across tee rows. Existing locations are preserved
 when a full course-data upload omits the coordinate columns. On the map, select
 a marker to view its tee names, slope ratings, course ratings and pars.
+Admins can also create and edit courses and tees directly in Course Manager.
+Archiving hides a course from the map and handicap selectors while preserving
+its data and historical scores or pairings.
 
 New users can register with their name, email and password, and may provide an
 optional HNA membership number. The number is stored as entered (including
@@ -62,12 +65,20 @@ chat.
 ## One-time import
 
 Back up the database and source files first. The importer refuses a nonempty
-database, imports in one transaction, preserves bcrypt password hashes, and
-does not copy login attempts, verification/reset tokens, or the legacy
-`password` field. Existing `.jpg` profile photos are imported for matching
-accounts. It requires `user.json`, `course_data.json`, `players.json`,
-`pairings.json`, `goam_scores.json`, and `scorecard_template.json`; it also
-imports `generated_scorecard.json` and `goam_rounds.json` when present.
+database, imports in one transaction, and stores the canonical JSON datasets
+as relational rows. It preserves bcrypt password hashes and does not copy login
+attempts, verification/reset tokens, or the legacy `password` field. Existing
+`.jpg` profile photos are imported for matching accounts. It requires
+`user.json`, `course_data.json`, `players.json`, `pairings.json`,
+`goam_scores.json`, and `scorecard_template.json`; it also imports
+`generated_scorecard.json` and `goam_rounds.json` when present. On startup,
+legacy document rows are converted to relational rows and removed from the
+document table automatically.
+
+The one-time import treats these JSON files as canonical; separate CSV/XLSX
+variants are not imported independently. Later workbook uploads through the
+admin data manager update the PostgreSQL records.
+
 Legacy `NaN` values are imported as JSON `null` because PostgreSQL does not
 support `NaN` in JSON. At least one imported admin must already be verified.
 
@@ -88,10 +99,13 @@ is deliberately not bundled with this version.
 
 ## Local development
 
-Use Python 3.11 and a PostgreSQL database. After installing requirements, run
+Use Python 3.11 and a PostgreSQL database. For local access, copy `.env.example`
+to `.env` and set `DATABASE_URL` to the Railway PostgreSQL public TCP proxy URL.
+The local `.env` file is git-ignored; never commit or share it. The app reads
+`DATABASE_URL` from the process environment first, then from `.env`. After installing requirements, run
 `python -m playwright install chromium` to install the browser; Linux may also
-require Playwright's system dependencies. Set `DATABASE_URL`, run the import
-above, and start with `streamlit run app.py` from this folder. Set up regular
+require Playwright's system dependencies. The importer and app use the same
+`DATABASE_URL`; start with `streamlit run app.py` from this folder. Set up regular
 PostgreSQL backups before using the Railway deployment for live data.
 Avoid simultaneous edits of the same generated scorecard: it is a shared
 document and a later save can overwrite another user's edits.

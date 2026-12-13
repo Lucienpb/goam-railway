@@ -117,10 +117,16 @@ def full_load_course_data(df: pd.DataFrame):
     data = convert_course_excel_to_json(df)
     existing, sha = read_document("data/course_data.json")
     if isinstance(existing, dict):
-        for course, course_info in data.items():
-            previous = existing.get(course)
+        for course, previous in existing.items():
             if not isinstance(previous, dict):
                 continue
+            if previous.get("archived") and course not in data:
+                data[course] = dict(previous)
+            course_info = data.get(course)
+            if not isinstance(course_info, dict):
+                continue
+            if previous.get("archived"):
+                course_info["archived"] = True
             for coordinate in ("latitude", "longitude"):
                 if coordinate not in course_info and coordinate in previous:
                     course_info[coordinate] = previous[coordinate]

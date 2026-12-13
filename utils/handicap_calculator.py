@@ -51,6 +51,8 @@ def _flatten_course_json(data):
     rows = []
 
     for course_name, course_info in data.items():
+        if not isinstance(course_info, dict) or course_info.get("archived"):
+            continue
         tees = course_info.get("tees", {})
         for tee_name, tee_info in tees.items():
             rows.append({
