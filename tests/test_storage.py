@@ -196,7 +196,8 @@ class RegistrationTests(unittest.TestCase):
         with patch(
             "auth.auth._verified_admin_emails",
             return_value=["admin@example.test"],
-        ), patch("auth.auth._insert_user"), patch("auth.auth.send_email") as send:
+        ), patch("auth.auth._insert_user"), patch("auth.auth.send_email") as send, \
+             patch.dict(os.environ, {"EMAIL_NOTIFICATIONS_ENABLED": "true"}):
             warnings = register_user(
                 "New Member", "member@example.test", "password-123", "0012345"
             )
@@ -211,13 +212,15 @@ class RegistrationTests(unittest.TestCase):
     def test_registration_succeeds_when_email_is_not_configured(self):
         with patch("auth.auth._verified_admin_emails", return_value=[]), \
              patch("auth.auth._insert_user") as insert, \
+             patch("auth.auth.send_email") as send, \
              patch.dict(os.environ, {}, clear=True):
             warnings = register_user(
                 "New Member", "member@example.test", "password-123"
             )
 
         insert.assert_called_once()
-        self.assertTrue(any("RESEND_API_KEY and EMAIL_FROM" in warning for warning in warnings))
+        send.assert_not_called()
+        self.assertEqual(warnings, [])
 
     def test_approval_rejects_hna_number_used_by_another_approved_account(self):
         conn_patch = patch("auth.auth.connect")
@@ -250,7 +253,9 @@ class RegistrationTests(unittest.TestCase):
             MagicMock(fetchone=MagicMock(return_value=(user,))),
             MagicMock(),
         ]
-        with patch("auth.auth.send_email") as send:
+        with patch("auth.auth.send_email") as send, patch.dict(
+            os.environ, {"EMAIL_NOTIFICATIONS_ENABLED": "true"}
+        ):
             warnings = verify_user("member@example.test")
         self.assertTrue(database.execute.call_args.args[1][0].obj["verified"])
         self.assertEqual(database.execute.call_count, 2)

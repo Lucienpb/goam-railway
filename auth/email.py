@@ -8,6 +8,14 @@ class EmailDeliveryError(RuntimeError):
     pass
 
 
+def email_notifications_enabled():
+    return os.environ.get("EMAIL_NOTIFICATIONS_ENABLED", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
 def send_email(recipients, subject, text):
     api_key = os.environ.get("RESEND_API_KEY")
     sender = os.environ.get("EMAIL_FROM")

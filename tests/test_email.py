@@ -4,10 +4,16 @@ import unittest
 from urllib.error import HTTPError
 from unittest.mock import MagicMock, patch
 
-from auth.email import EmailDeliveryError, send_email
+from auth.email import EmailDeliveryError, email_notifications_enabled, send_email
 
 
 class ResendEmailTests(unittest.TestCase):
+    def test_email_notifications_are_disabled_unless_explicitly_enabled(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(email_notifications_enabled())
+        with patch.dict(os.environ, {"EMAIL_NOTIFICATIONS_ENABLED": "true"}, clear=True):
+            self.assertTrue(email_notifications_enabled())
+
     def test_sends_plain_text_email_using_resend_api(self):
         response = MagicMock()
         response.status = 200

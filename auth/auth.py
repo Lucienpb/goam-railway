@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import bcrypt
 from psycopg.types.json import Jsonb
 
-from auth.email import EmailDeliveryError, send_email
+from auth.email import EmailDeliveryError, email_notifications_enabled, send_email
 from utils.storage import connect, read_document
 
 logger = logging.getLogger(__name__)
@@ -111,6 +111,8 @@ def verify_user(email):
         conn.execute(
             "UPDATE goam_users SET data = %s WHERE email = %s", (Jsonb(user), email)
         )
+    if not email_notifications_enabled():
+        return []
     warning = _send_notification(
         email,
         "Your GOAM account has been approved",
@@ -154,8 +156,11 @@ def register_user(name, email, password, hna_number=""):
         "verified": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    admin_emails = _verified_admin_emails()
+    notifications_enabled = email_notifications_enabled()
+    admin_emails = _verified_admin_emails() if notifications_enabled else []
     _insert_user(email, user)
+    if not notifications_enabled:
+        return []
     warnings = []
     warning = _send_notification(
         email,

@@ -29,12 +29,14 @@ these Railway service variables:
 
 - `RESEND_API_KEY`: an API key from Resend.
 - `EMAIL_FROM`: a sender such as `GOAM <noreply@mail.example.com>`.
+- `EMAIL_NOTIFICATIONS_ENABLED`: set to `true` to enable sending. It defaults
+  to disabled, so registration and approval emails are not sent until you
+  explicitly enable them.
 
 Resend requires a domain you own to be added and verified before it can send to
 members. Add the domain in Resend and publish its requested DNS records with
-your domain provider. Without these variables, account registration and
-approval still work, but the app displays a warning that the email could not
-be sent. Never put the API key in source control or paste it into chat.
+your domain provider. Never put the API key in source control or paste it into
+chat.
 
 ## Deploy
 
