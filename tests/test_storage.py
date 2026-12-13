@@ -6,7 +6,7 @@ import unittest
 import uuid
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import bcrypt
 import psycopg
@@ -22,6 +22,7 @@ from auth.auth import (
     register_user,
     reset_password,
     update_user,
+    verify_user,
 )
 from migrate import load_import, migrate
 from utils.storage import ConcurrentUpdateError, document_name, read_document, update_document, write_document
@@ -182,6 +183,41 @@ class RegistrationTests(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 register_user(*values)
 
+    def test_approval_rejects_hna_number_used_by_another_approved_account(self):
+        conn_patch = patch("auth.auth.connect")
+        conn = conn_patch.start()
+        self.addCleanup(conn_patch.stop)
+        database = conn.return_value.__enter__.return_value
+        database.execute.side_effect = [
+            MagicMock(fetchone=MagicMock(return_value=({"hna_number": "0012345"},))),
+            MagicMock(),
+            MagicMock(fetchone=MagicMock(return_value=("approved@example.test",))),
+        ]
+        with self.assertRaisesRegex(ValueError, "already assigned"):
+            verify_user("PENDING@example.test")
+        self.assertIn(
+            "data->>'verified' = 'true'",
+            database.execute.call_args_list[2].args[0],
+        )
+        self.assertFalse(any(
+            call.args[0].startswith("UPDATE goam_users")
+            for call in database.execute.call_args_list
+        ))
+
+    def test_approval_without_hna_number_succeeds(self):
+        conn_patch = patch("auth.auth.connect")
+        conn = conn_patch.start()
+        self.addCleanup(conn_patch.stop)
+        database = conn.return_value.__enter__.return_value
+        user = {"role": "member", "verified": False}
+        database.execute.side_effect = [
+            MagicMock(fetchone=MagicMock(return_value=(user,))),
+            MagicMock(),
+        ]
+        verify_user("member@example.test")
+        self.assertTrue(database.execute.call_args.args[1][0].obj["verified"])
+        self.assertEqual(database.execute.call_count, 2)
+
     def test_registration_form_requires_matching_passwords_and_shows_pending_status(self):
         from streamlit.testing.v1 import AppTest
         from auth import login_page
@@ -220,6 +256,36 @@ class RegistrationTests(unittest.TestCase):
                 "New Member", "new@example.test", "password-123", "0012345"
             )
             self.assertTrue(any("administrator must approve" in message.value for message in app.success))
+
+    def test_admin_shows_duplicate_hna_approval_error(self):
+        from streamlit.testing.v1 import AppTest
+        from auth import admin_page
+
+        with patch.object(
+            admin_page,
+            "list_users",
+            return_value={
+                "pending@example.test": {
+                    "role": "member",
+                    "verified": False,
+                    "hna_number": "0012345",
+                }
+            },
+        ), patch.object(
+            admin_page,
+            "verify_user",
+            side_effect=ValueError("This HNA number is already assigned to another approved account."),
+        ):
+            app = AppTest.from_string(
+                "from auth.admin_page import show_admin_page\n"
+                "show_admin_page('admin@example.test')"
+            ).run()
+            next(button for button in app.button if button.label == "Verify user").click().run()
+        self.assertFalse(app.exception)
+        self.assertIn(
+            "This HNA number is already assigned to another approved account.",
+            [error.value for error in app.error],
+        )
 
     def test_profile_displays_registered_hna_number_without_linked_player(self):
         from streamlit.testing.v1 import AppTest
@@ -283,8 +349,12 @@ class PostgresTests(unittest.TestCase):
         self.assertIn("not verified", pending_error)
         self.assertFalse(get_user("new-member@example.test")["verified"])
         self.assertEqual(get_user("new-member@example.test")["hna_number"], "0012345")
-        update_user("new-member@example.test", lambda user: user.update(verified=True))
+        verify_user("new-member@example.test")
         self.assertIsNotNone(authenticate("new-member@example.test", "password-123")[0])
+        register_user("Second Member", "second-member@example.test", "password-123", "0012345")
+        with self.assertRaisesRegex(ValueError, "already assigned"):
+            verify_user("second-member@example.test")
+        self.assertFalse(get_user("second-member@example.test")["verified"])
         change_password("member@example.test", "password-123", "another-password")
         self.assertIsNone(authenticate("member@example.test", "password-123")[0])
         self.assertIsNotNone(authenticate("member@example.test", "another-password")[0])

@@ -1,6 +1,6 @@
 import streamlit as st
 
-from auth.auth import create_user, delete_user, list_users, reset_password, update_user
+from auth.auth import create_user, delete_user, list_users, reset_password, update_user, verify_user
 
 
 def show_admin_page(admin_email):
@@ -32,8 +32,13 @@ def show_admin_page(admin_email):
                     update_user(email, lambda record: record.update(role=role))
                     st.rerun()
             if not user.get("verified") and st.button("Verify user", key=f"verify_{email}"):
-                update_user(email, lambda record: record.update(verified=True))
-                st.rerun()
+                try:
+                    verify_user(email)
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    st.success("User approved.")
+                    st.rerun()
             password = st.text_input("New password", type="password", key=f"password_{email}")
             if st.button("Reset password", key=f"reset_{email}"):
                 try:

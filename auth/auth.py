@@ -58,6 +58,39 @@ def update_user(email, update):
         conn.execute("UPDATE goam_users SET data = %s WHERE email = %s", (Jsonb(user), email))
 
 
+def verify_user(email):
+    email = normalize_email(email)
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT data FROM goam_users WHERE email = %s FOR UPDATE", (email,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("User not found.")
+        user = row[0]
+        hna_number = (user.get("hna_number") or "").strip()
+        if hna_number:
+            # Serialize approvals for the same number so concurrent checks cannot both pass.
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 1))",
+                (hna_number,),
+            )
+            duplicate = conn.execute(
+                "SELECT 1 FROM goam_users "
+                "WHERE email <> %s AND data->>'verified' = 'true' "
+                "AND NULLIF(BTRIM(data->>'hna_number'), '') = %s LIMIT 1",
+                (email, hna_number),
+            ).fetchone()
+            if duplicate:
+                raise ValueError(
+                    "This HNA number is already assigned to another approved account."
+                )
+        user["verified"] = True
+        user["updated_at"] = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "UPDATE goam_users SET data = %s WHERE email = %s", (Jsonb(user), email)
+        )
+
+
 def create_user(email, password, role):
     email = normalize_email(email)
     if not valid_email(email) or role not in ("admin", "member"):
