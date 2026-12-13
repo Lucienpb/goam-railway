@@ -10,3 +10,4 @@ bcrypt
 Pillow
 streamlit-aggrid==0.3.4
 psycopg[binary]>=3.2,<4
+playwright==1.57.0

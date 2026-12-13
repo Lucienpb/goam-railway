@@ -8,6 +8,7 @@ from admin.data_manager_page import show_data_manager_page
 from admin.user_data_page import show_user_data_page
 from apps.pairing_app import run as run_pairing_app
 from apps.scores_app import run_scores_app
+from apps.handicap_lookup import show_batch_lookup, show_single_lookup
 from auth.admin_page import show_admin_page
 from auth.auth import get_user
 from auth.login_page import show_login_page
@@ -77,10 +78,11 @@ st.sidebar.markdown("---")
 page = st.session_state.get("page", "profile")
 groups = {
     "📘 Scores": {"Leaderboards": "leaderboards", "Scorecards": "scorecards", "Poster Scoreboard": "poster"},
-    "🏌️ Handicap": {"Calculator": "handicap"},
+    "🏌️ Handicap": {"Single Player Lookup": "handicap_single", "Calculator": "handicap"},
     "⛳ Pairings": {"Matrix": "matrix"},
 }
 if role == "admin":
+    groups["🏌️ Handicap"]["Batch Lookup"] = "handicap_batch"
     groups["⛳ Pairings"]["4-Ball Generation"] = "generator"
     groups["🛠️ Admin"] = {
         "User Management": "users",
@@ -112,6 +114,12 @@ elif page == "poster":
     run_scores_app("scoreboard_poster")
 elif page in ("matrix", "generator"):
     run_pairing_app(page)
+elif page in ("handicap_single", "handicap_batch"):
+    course_data = load_course_data()
+    if page == "handicap_single":
+        show_single_lookup(course_data)
+    else:
+        show_batch_lookup(course_data)
 elif page == "handicap":
     st.header("Handicap Calculator")
     index = st.number_input("Handicap Index", min_value=0.0, max_value=54.0, step=0.1)

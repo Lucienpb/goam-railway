@@ -97,7 +97,9 @@ class NavigationTests(unittest.TestCase):
                  patch("auth.auth.get_user", return_value={"verified": True, "role": "admin"}) as get_user_mock, \
                  patch("auth.profile_page.show_profile_page"), \
                  patch("apps.scores_app.run_scores_app") as scores_mock, \
-                 patch("apps.pairing_app.run") as pairings_mock:
+                 patch("apps.pairing_app.run") as pairings_mock, \
+                 patch("apps.handicap_lookup.show_batch_lookup") as batch_mock, \
+                 patch("utils.handicap_calculator.load_course_data", return_value=None):
                 app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30)
                 app.session_state["authenticated"] = True
                 app.session_state["email"] = "admin@example.test"
@@ -115,12 +117,17 @@ class NavigationTests(unittest.TestCase):
                 next(button for button in app.sidebar.button if button.label == "4-Ball Generation").click().run()
                 self.assertFalse(app.exception)
                 pairings_mock.assert_called_with("generator")
+                next(button for button in app.sidebar.button if button.label == "Batch Lookup").click().run()
+                self.assertFalse(app.exception)
+                batch_mock.assert_called_once_with(None)
 
                 get_user_mock.return_value["role"] = "member"
                 app.run()
                 self.assertFalse(app.exception)
                 self.assertNotIn("🛠️ Admin", [expander.label for expander in app.sidebar.expander])
                 self.assertNotIn("4-Ball Generation", [button.label for button in app.sidebar.button])
+                self.assertNotIn("Batch Lookup", [button.label for button in app.sidebar.button])
+                self.assertEqual(batch_mock.call_count, 1)
 
 
 @unittest.skipUnless(os.environ.get("GOAM_TEST_DATABASE_URL"), "requires disposable PostgreSQL")

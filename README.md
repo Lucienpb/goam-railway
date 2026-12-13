@@ -6,10 +6,15 @@ pairings and scorecards in PostgreSQL. Existing document-shaped data is stored
 as JSONB; it is not a normalized relational schema. Exports are generated in
 memory.
 
-The Hugging Face AI chat and remote handicap lookup/batch features are not
-included. The manual handicap calculator remains. Email verification and
-password reset links are not configured; administrators create verified accounts
-and reset passwords in User Management.
+The Hugging Face AI chat is not included. Single-player handicap lookup and
+admin-only Excel batch lookup use a headless Chromium browser hosted on Railway
+to log in directly to Handicaps.co.za. HNA credentials are entered for each
+lookup or batch and are not saved to PostgreSQL. A batch logs in once and searches
+sequentially; results and errors are shown before download. Excel membership
+numbers should be stored as text to preserve leading zeroes.
+
+Email verification and password reset links are not configured; administrators
+create verified accounts and reset passwords in User Management.
 
 ## Deploy
 
@@ -53,7 +58,9 @@ is deliberately not bundled with this version.
 
 ## Local development
 
-Use Python 3.11 and a PostgreSQL database. Set `DATABASE_URL`, run the import
+Use Python 3.11 and a PostgreSQL database. After installing requirements, run
+`python -m playwright install chromium` to install the browser; Linux may also
+require Playwright's system dependencies. Set `DATABASE_URL`, run the import
 above, and start with `streamlit run app.py` from this folder. Set up regular
 PostgreSQL backups before using the Railway deployment for live data.
 Avoid simultaneous edits of the same generated scorecard: it is a shared
