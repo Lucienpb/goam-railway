@@ -4,7 +4,9 @@ import os
 import tempfile
 import unittest
 import uuid
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import bcrypt
 import psycopg
@@ -87,6 +89,40 @@ class ImportValidationTests(unittest.TestCase):
                 document_name(path)
 
 
+class NavigationTests(unittest.TestCase):
+    def test_grouped_navigation_and_admin_access(self):
+        from streamlit.testing.v1 import AppTest
+
+        with patch("utils.storage.initialize"), \
+                 patch("auth.auth.get_user", return_value={"verified": True, "role": "admin"}) as get_user_mock, \
+                 patch("auth.profile_page.show_profile_page"), \
+                 patch("apps.scores_app.run_scores_app") as scores_mock, \
+                 patch("apps.pairing_app.run") as pairings_mock:
+                app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30)
+                app.session_state["authenticated"] = True
+                app.session_state["email"] = "admin@example.test"
+                app.session_state["last_activity"] = datetime.now()
+                app.run()
+                self.assertFalse(app.exception)
+                self.assertEqual(
+                    [expander.label for expander in app.sidebar.expander],
+                    ["📘 Scores", "🏌️ Handicap", "⛳ Pairings", "🛠️ Admin"],
+                )
+
+                next(button for button in app.sidebar.button if button.label == "Scorecards").click().run()
+                self.assertFalse(app.exception)
+                scores_mock.assert_called_with("scorecards")
+                next(button for button in app.sidebar.button if button.label == "4-Ball Generation").click().run()
+                self.assertFalse(app.exception)
+                pairings_mock.assert_called_with("generator")
+
+                get_user_mock.return_value["role"] = "member"
+                app.run()
+                self.assertFalse(app.exception)
+                self.assertNotIn("🛠️ Admin", [expander.label for expander in app.sidebar.expander])
+                self.assertNotIn("4-Ball Generation", [button.label for button in app.sidebar.button])
+
+
 @unittest.skipUnless(os.environ.get("GOAM_TEST_DATABASE_URL"), "requires disposable PostgreSQL")
 class PostgresTests(unittest.TestCase):
     def setUp(self):
@@ -148,8 +184,12 @@ class PostgresTests(unittest.TestCase):
         app.button[0].click().run()
         self.assertFalse(app.exception)
         self.assertTrue(app.session_state["authenticated"])
+        self.assertEqual(
+            [expander.label for expander in app.sidebar.expander],
+            ["📘 Scores", "🏌️ Handicap", "⛳ Pairings", "🛠️ Admin"],
+        )
         for label in ("Leaderboards", "Scorecards", "Poster Scoreboard",
-                      "Handicap Calculator", "Pairing Matrix", "4-Ball Generation",
+                      "Calculator", "Matrix", "4-Ball Generation",
                       "User Management", "Data Manager", "User Data"):
             with self.subTest(page=label):
                 button = next(button for button in app.sidebar.button if button.label == label)
@@ -169,6 +209,8 @@ class PostgresTests(unittest.TestCase):
         update_user("admin@example.test", lambda user: user.update(role="member"))
         app.run()
         self.assertFalse(app.exception)
+        self.assertNotIn("🛠️ Admin", [expander.label for expander in app.sidebar.expander])
+        self.assertNotIn("4-Ball Generation", [button.label for button in app.sidebar.button])
         self.assertNotIn("Data Manager", [button.label for button in app.sidebar.button])
 
 

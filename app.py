@@ -16,7 +16,25 @@ from utils.handicap_calculator import load_course_data, render_course_tee_select
 from utils.storage import initialize
 
 
-st.set_page_config(page_title="GOAM Admin", page_icon="⛳", layout="wide")
+st.set_page_config(page_title="GOAM Admin", page_icon="⛳", layout="wide", initial_sidebar_state="expanded")
+st.markdown("""
+    <style>
+    html, body, [class*="css"] { font-family: 'Segoe UI', sans-serif; }
+    .main { background-color: #f7f9fc; }
+    section[data-testid="stSidebar"] { background-color: #D6ECFF; color: #003366; }
+    .stButton > button {
+        background-color: #0b3d91;
+        color: white;
+        border-radius: 6px;
+        padding: 0.6rem 1rem;
+        border: none;
+        font-weight: 600;
+    }
+    .stButton > button:hover { background-color: #0a357f; color: #e6e6e6; }
+    span[data-baseweb="tag"] { background-color: #90EE90 !important; color: #1a1a1a !important; }
+    span[data-baseweb="tag"] span { color: #1a1a1a !important; }
+    </style>
+""", unsafe_allow_html=True)
 
 
 @st.cache_resource
@@ -51,30 +69,38 @@ role = user.get("role", "member")
 st.session_state.role = role
 
 st.sidebar.image(str(Path(__file__).parent / "assets" / "goam_logo.png"), width="stretch")
-pages = {
-    "My Profile": "profile",
-    "Leaderboards": "leaderboards",
-    "Scorecards": "scorecards",
-    "Poster Scoreboard": "poster",
-    "Handicap Calculator": "handicap",
-    "Pairing Matrix": "matrix",
+st.sidebar.markdown("---")
+if st.sidebar.button("👤 My Profile", key="page_profile"):
+    st.session_state.page = "profile"
+st.sidebar.markdown("---")
+
+page = st.session_state.get("page", "profile")
+groups = {
+    "📘 Scores": {"Leaderboards": "leaderboards", "Scorecards": "scorecards", "Poster Scoreboard": "poster"},
+    "🏌️ Handicap": {"Calculator": "handicap"},
+    "⛳ Pairings": {"Matrix": "matrix"},
 }
 if role == "admin":
-    pages.update({
-        "4-Ball Generation": "generator",
+    groups["⛳ Pairings"]["4-Ball Generation"] = "generator"
+    groups["🛠️ Admin"] = {
         "User Management": "users",
         "Data Manager": "data",
         "User Data": "user_data",
-    })
-for label, page in pages.items():
-    if st.sidebar.button(label, key=f"page_{page}"):
-        st.session_state.page = page
-if st.sidebar.button("Logout"):
+    }
+
+for group, items in groups.items():
+    with st.sidebar.expander(group, expanded=page in items.values()):
+        for label, destination in items.items():
+            if st.button(label, key=f"page_{destination}"):
+                st.session_state.page = destination
+
+st.sidebar.markdown("---")
+if st.sidebar.button("🚪 Logout"):
     st.session_state.clear()
     st.rerun()
 
 page = st.session_state.get("page", "profile")
-if page not in pages.values():
+if page != "profile" and not any(page in items.values() for items in groups.values()):
     page = "profile"
 if page == "profile":
     show_profile_page(st.session_state.email)

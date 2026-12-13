@@ -15,20 +15,29 @@ def show_profile_page(email):
         return
     player_name = get_player_name(email, user)
     photo = get_photo(email)
-    if photo:
-        st.image(photo, width=100)
-    st.title(f"Profile of {player_name}" if player_name else "My Profile")
+    if photo and player_name:
+        photo_column, title_column = st.columns([1, 6])
+        with photo_column:
+            st.image(photo, width=80)
+        with title_column:
+            st.title(f"Profile of {player_name}")
+    else:
+        if photo:
+            st.image(photo, width=80)
+        st.title(f"👤 Profile of {player_name}" if player_name else "👤 My Profile")
     st.write(f"Email: {email} | Role: {user.get('role', 'member')}")
 
-    st.subheader("My GOAM Stats")
+    st.subheader("📊 My GOAM Stats")
     if player_name:
         players = load_json("data/players.json")
         player = next(
             (p for p in players if p.get("name", "").lower() == player_name.lower()), {}
         )
-        st.write(f"HNA Membership: {player.get('membership', 'N/A')} | "
-                 f"Handicap Index Cap: {player.get('handicap_index', 'N/A')} | "
-                 f"LIV Team: {player.get('team', 'N/A')}")
+        st.markdown(
+            f"🏌️ **HNA Membership:** {player.get('membership', 'N/A')}  \n"
+            f"📏 **Handicap Index Cap:** {player.get('handicap_index', 'N/A')}  "
+            f"🏌️ **LIV Team:** {player.get('team', 'N/A')}"
+        )
         season = GOAMCalculator.build_from_json(load_json("data/goam_scores.json"))
         if not season.empty:
             rounds = season[season["Name"].str.lower() == player_name.lower()]
@@ -41,9 +50,14 @@ def show_profile_page(email):
                 leaderboard = season.groupby("Name")["IPS"].sum().sort_values(ascending=False)
                 position = next(i for i, name in enumerate(leaderboard.index, 1)
                                 if name.lower() == player_name.lower())
-                st.write(f"Rounds: {len(rounds)} | Average IPS: {rounds['IPS'].mean():.1f} | "
-                         f"Average strokes: {rounds['Strokes'].mean():.1f}")
-                st.write(f"Games won: {wins} | Log position: {position} | OX Nau: {ox_count}")
+                st.markdown(
+                    f"📊 **IPS: Avg.** {rounds['IPS'].mean():.1f}  \n"
+                    f"📉 **Strokes: Avg.** {rounds['Strokes'].mean():.1f}  \n"
+                    f"🎯 **Games Played:** {len(rounds)}  \n"
+                    f"🏆 **Games Won:** {wins}  \n"
+                    f"📈 **Log Position:** {position}  \n"
+                    f"🐂 **OX Nau:** {ox_count}"
+                )
             else:
                 st.info("No GOAM rounds found for your profile.")
         else:
@@ -51,7 +65,8 @@ def show_profile_page(email):
     else:
         st.info("No player is linked to your account.")
 
-    st.subheader("Profile Photo")
+    st.divider()
+    st.subheader("📷 Profile Photo")
     uploaded = st.file_uploader("Upload a photo", type=["jpg", "jpeg", "png"])
     if uploaded is not None and st.button("Save photo"):
         try:
