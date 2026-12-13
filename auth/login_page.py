@@ -40,6 +40,12 @@ def show_login_page():
         with st.form("register", clear_on_submit=True):
             name = st.text_input("Full Name")
             register_email = st.text_input("Email Address", key="register_email")
+            hna_number = st.text_input(
+                "HNA Membership Number (optional)",
+                key="register_hna_number",
+                max_chars=32,
+                help="Enter it as shown by HNA. Leading zeroes are preserved.",
+            )
             new_password = st.text_input("Password", type="password", key="register_password")
             confirm_password = st.text_input(
                 "Confirm Password", type="password", key="register_password_confirm"
@@ -50,7 +56,7 @@ def show_login_page():
                 st.error("Passwords do not match.")
             else:
                 try:
-                    register_user(name, register_email, new_password)
+                    register_user(name, register_email, new_password, hna_number)
                 except ValueError as exc:
                     st.error(str(exc))
                 else:

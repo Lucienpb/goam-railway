@@ -23,6 +23,7 @@ def show_admin_page(admin_email):
     for email, user in list_users().items():
         with st.expander(email):
             st.write(f"Role: {user.get('role', 'member')} | Verified: {user.get('verified', False)}")
+            st.text(f"HNA Membership Number: {user.get('hna_number') or 'Not provided'}")
             if email != admin_email:
                 role = st.selectbox("Role", ["member", "admin"],
                                     index=1 if user.get("role") == "admin" else 0,

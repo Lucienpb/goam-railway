@@ -72,16 +72,20 @@ def create_user(email, password, role):
     _insert_user(email, user)
 
 
-def register_user(name, email, password):
+def register_user(name, email, password, hna_number=""):
     name = name.strip()
     email = normalize_email(email)
+    hna_number = (hna_number or "").strip()
     if not name or len(name) > 120 or any(ord(char) < 32 for char in name):
         raise ValueError("Enter a name between 1 and 120 characters.")
     if not valid_email(email):
         raise ValueError("Enter a valid email address.")
+    if len(hna_number) > 32 or any(ord(char) < 32 for char in hna_number):
+        raise ValueError("Enter a valid HNA membership number of at most 32 characters.")
     validate_password(password)
     user = {
         "name": name,
+        "hna_number": hna_number,
         "password_hash": bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=12)).decode(),
         "role": "member",
         "verified": False,

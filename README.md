@@ -13,7 +13,9 @@ lookup or batch and are not saved to PostgreSQL. A batch logs in once and search
 sequentially; results and errors are shown before download. Excel membership
 numbers should be stored as text to preserve leading zeroes.
 
-New users can register with their name, email and password. Registrations are
+New users can register with their name, email and password, and may provide an
+optional HNA membership number. The number is stored as entered (including
+leading zeroes) and shown to administrators for review. Registrations are
 created as unverified member accounts and require administrator approval in
 User Management before sign-in. Email verification and password reset links are
 not configured; administrators can also create verified accounts and reset

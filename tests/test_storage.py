@@ -149,15 +149,19 @@ class RegistrationTests(unittest.TestCase):
         conn.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (
             "new@example.test",
         )
-        register_user(" New Member ", "NEW@example.test", "password-123")
+        register_user(" New Member ", "NEW@example.test", "password-123", "0012345")
         query, params = conn.return_value.__enter__.return_value.execute.call_args.args
         account = params[1].obj
         self.assertIn("ON CONFLICT DO NOTHING", query)
         self.assertEqual(params[0], "new@example.test")
         self.assertEqual(account["name"], "New Member")
+        self.assertEqual(account["hna_number"], "0012345")
         self.assertEqual(account["role"], "member")
         self.assertFalse(account["verified"])
         self.assertTrue(verify_password("password-123", account["password_hash"]))
+        register_user("Member without HNA", "member@example.test", "password-123")
+        optional_account = conn.return_value.__enter__.return_value.execute.call_args.args[1][1].obj
+        self.assertEqual(optional_account["hna_number"], "")
 
     def test_registration_rejects_duplicate_and_invalid_values(self):
         conn_patch = patch("auth.auth.connect")
@@ -172,6 +176,8 @@ class RegistrationTests(unittest.TestCase):
             ("", "member@example.test", "password-123"),
             ("Member", "invalid-email", "password-123"),
             ("Member", "member@example.test", "short"),
+            ("Member", "member@example.test", "password-123", "1" * 33),
+            ("Member", "member@example.test", "password-123", "123\n456"),
         ):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 register_user(*values)
@@ -186,10 +192,12 @@ class RegistrationTests(unittest.TestCase):
             ).run()
             self.assertFalse(app.exception)
             self.assertEqual([title.value for title in app.title], ["GOAM Login"])
+            self.assertIn("register_hna_number", [widget.key for widget in app.text_input])
 
             def fill_registration(password, confirmation):
                 values = {
                     "register_email": "new@example.test",
+                    "register_hna_number": "0012345",
                     "register_password": password,
                     "register_password_confirm": confirmation,
                 }
@@ -208,8 +216,27 @@ class RegistrationTests(unittest.TestCase):
             fill_registration("password-123", "password-123")
             next(button for button in app.button if button.label == "Create Account").click().run()
             self.assertFalse(app.exception)
-            register.assert_called_once_with("New Member", "new@example.test", "password-123")
+            register.assert_called_once_with(
+                "New Member", "new@example.test", "password-123", "0012345"
+            )
             self.assertTrue(any("administrator must approve" in message.value for message in app.success))
+
+    def test_profile_displays_registered_hna_number_without_linked_player(self):
+        from streamlit.testing.v1 import AppTest
+        from auth import profile_page
+
+        with patch.object(
+            profile_page, "get_user",
+            return_value={"name": "New Member", "hna_number": "0012345", "role": "member"},
+        ), patch.object(profile_page, "get_player_name", return_value=None), \
+             patch.object(profile_page, "get_photo", return_value=None), \
+             patch.object(profile_page, "load_json", return_value=[]):
+            app = AppTest.from_string(
+                "from auth.profile_page import show_profile_page\n"
+                "show_profile_page('new@example.test')"
+            ).run()
+        self.assertFalse(app.exception)
+        self.assertIn("HNA Membership: 0012345", [entry.value for entry in app.text])
 
 
 @unittest.skipUnless(os.environ.get("GOAM_TEST_DATABASE_URL"), "requires disposable PostgreSQL")
@@ -250,11 +277,12 @@ class PostgresTests(unittest.TestCase):
         self.assertIn("Jan", read_document("data/goam_scores.json")[0])
 
         create_user("member@example.test", "password-123", "member")
-        register_user("New Member", "new-member@example.test", "password-123")
+        register_user("New Member", "new-member@example.test", "password-123", "0012345")
         pending_user, pending_error = authenticate("new-member@example.test", "password-123")
         self.assertIsNone(pending_user)
         self.assertIn("not verified", pending_error)
         self.assertFalse(get_user("new-member@example.test")["verified"])
+        self.assertEqual(get_user("new-member@example.test")["hna_number"], "0012345")
         update_user("new-member@example.test", lambda user: user.update(verified=True))
         self.assertIsNotNone(authenticate("new-member@example.test", "password-123")[0])
         change_password("member@example.test", "password-123", "another-password")

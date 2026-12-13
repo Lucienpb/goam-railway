@@ -33,8 +33,8 @@ def show_profile_page(email):
         player = next(
             (p for p in players if p.get("name", "").lower() == player_name.lower()), {}
         )
+        st.text(f"HNA Membership: {user.get('hna_number') or player.get('membership', 'N/A')}")
         st.markdown(
-            f"🏌️ **HNA Membership:** {player.get('membership', 'N/A')}  \n"
             f"📏 **Handicap Index Cap:** {player.get('handicap_index', 'N/A')}  "
             f"🏌️ **LIV Team:** {player.get('team', 'N/A')}"
         )
@@ -64,6 +64,8 @@ def show_profile_page(email):
             st.info("No GOAM rounds found for your profile.")
     else:
         st.info("No player is linked to your account.")
+        if user.get("hna_number"):
+            st.text(f"HNA Membership: {user['hna_number']}")
 
     st.divider()
     st.subheader("📷 Profile Photo")
