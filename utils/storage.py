@@ -253,6 +253,7 @@ def read_document(path):
             ).fetchone()
             if version:
                 return read_relational_document(conn, name), version[0]
+            return None, None
         row = conn.execute(
             "SELECT data, version FROM goam_documents WHERE name = %s",
             (name,),

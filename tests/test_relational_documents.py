@@ -62,7 +62,12 @@ class RelationalDocumentTests(unittest.TestCase):
         write_relational_document(
             connection,
             "data/players.json",
-            [{"membership": "00123", "name": "Example Player", "team": "A"}],
+            [{
+                "membership": "00123",
+                "name": "Example Player",
+                "team": "A",
+                "source_fields": {"Division": "A"},
+            }],
         )
 
         insert = next(
@@ -72,6 +77,7 @@ class RelationalDocumentTests(unittest.TestCase):
         )
         self.assertEqual(insert[1], "00123")
         self.assertEqual(insert[2], "Example Player")
+        self.assertEqual(insert[-1].obj["source_fields"]["Division"], "A")
 
     def test_course_data_reads_from_relational_course_and_tee_rows(self):
         result = read_relational_document(

@@ -7,7 +7,7 @@ JSONB attributes preserve flexible fields while the main entities and their
 relationships have queryable columns and keys. Exports are generated in memory.
 
 The Hugging Face AI chat is not included. Single-player handicap lookup and
-admin-only Excel batch lookup use a headless Chromium browser hosted on Railway
+admin-only Excel/CSV batch lookup use a headless Chromium browser hosted on Railway
 to log in directly to Handicaps.co.za. HNA credentials are entered for each
 lookup or batch and are not saved to PostgreSQL. Each batch lookup's spreadsheet
 rows and results are retained in PostgreSQL for history; credential fields are
@@ -23,6 +23,12 @@ a marker to view its tee names, slope ratings, course ratings and pars.
 Admins can also create and edit courses and tees directly in Course Manager.
 Archiving hides a course from the map and handicap selectors while preserving
 its data and historical scores or pairings.
+
+The admin Data Manager accepts Excel and CSV uploads for courses, players,
+pairings, and scores. The uploaded records are stored in PostgreSQL relational
+tables and read back from PostgreSQL; original upload columns are retained with
+the records except credential-like fields. A scores CSV must contain `Month`
+and `Course` columns.
 
 New users can register with their name, email and password, and may provide an
 optional HNA membership number. The number is stored as entered (including
@@ -76,8 +82,11 @@ legacy document rows are converted to relational rows and removed from the
 document table automatically.
 
 The one-time import treats these JSON files as canonical; separate CSV/XLSX
-variants are not imported independently. Later workbook uploads through the
-admin data manager update the PostgreSQL records.
+variants are not imported independently. Later Excel or CSV uploads through
+the admin data manager update PostgreSQL relational tables. The app reads these
+datasets from those tables; original upload columns are retained with each
+record, except credential-like columns. A GOAM Scores CSV must include `Month`
+and `Course` columns; Excel score workbooks use worksheet names.
 
 Legacy `NaN` values are imported as JSON `null` because PostgreSQL does not
 support `NaN` in JSON. At least one imported admin must already be verified.

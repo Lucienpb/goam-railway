@@ -11,6 +11,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 from utils.handicap_calculator import calculate_course_handicap, render_course_tee_selector
 from utils.handicap_scraper import HandicapLookupError, handicap_session, lookup_handicap
 from utils.storage import complete_handicap_lookup_run, create_handicap_lookup_run
+from utils.spreadsheet_utils import read_uploaded_table
 
 
 def _course_tee(course_data, key):
@@ -136,21 +137,21 @@ def _batch_row(page, member, cap, fallback_name, tee):
 def show_batch_lookup(course_data):
     st.header("Batch Handicap Lookup")
     tee = _course_tee(course_data, "batch")
-    st.caption("Upload an Excel file with membership and cap columns; an optional name column is supported. Store membership numbers as text.")
+    st.caption("Upload an Excel or CSV file with membership and cap columns; an optional name column is supported.")
     with st.form("handicap_batch", clear_on_submit=True):
         username = st.text_input("HNA Membership Number")
         password = st.text_input("HNA Password", type="password")
-        uploaded = st.file_uploader("Player spreadsheet", type=["xlsx"])
+        uploaded = st.file_uploader("Player spreadsheet", type=["xlsx", "csv"])
         submitted = st.form_submit_button("Process All")
     if not submitted:
         return
     if not username.strip() or not password or uploaded is None:
-        st.error("Enter your HNA credentials and select an Excel file.")
+        st.error("Enter your HNA credentials and select an Excel or CSV file.")
         return
     try:
-        frame = pd.read_excel(uploaded, dtype=str, engine="openpyxl")
+        frame = read_uploaded_table(uploaded)
         member_col, cap_col, name_col = _batch_columns(frame)
-    except (ValueError, BadZipFile, InvalidFileException, OSError) as exc:
+    except (ValueError, UnicodeError, BadZipFile, InvalidFileException, OSError) as exc:
         st.error(f"Cannot read the player spreadsheet: {exc}")
         return
 

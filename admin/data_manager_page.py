@@ -5,10 +5,10 @@
 import streamlit as st
 import pandas as pd
 from datetime import datetime
-import json
 import math
 
 from utils.storage import read_document, save_versioned
+from utils.spreadsheet_utils import read_uploaded_sheets, read_uploaded_table
 
 # -------------------------------------------------------------------
 # SAFE HELPERS
@@ -43,6 +43,26 @@ def safe_int(value, default=0):
         return int(float(s))
     except Exception:
         return default
+
+
+def _source_fields(row):
+    fields = {}
+    for column, value in row.items():
+        column_name = str(column)
+        if any(secret in column_name.lower() for secret in ("password", "secret", "token", "credential")):
+            continue
+        if pd.isna(value):
+            fields[column_name] = None
+        elif isinstance(value, datetime):
+            fields[column_name] = value.isoformat()
+        elif hasattr(value, "item"):
+            value = value.item()
+            fields[column_name] = None if isinstance(value, float) and not math.isfinite(value) else value
+        elif isinstance(value, float) and not math.isfinite(value):
+            fields[column_name] = None
+        else:
+            fields[column_name] = value
+    return fields
 
 
 def _course_coordinate(row, column, course, minimum, maximum):
@@ -104,11 +124,13 @@ def convert_course_excel_to_json(df: pd.DataFrame):
             courses[course]["latitude"] = latitude
             courses[course]["longitude"] = longitude
 
-        courses[course]["tees"][tee] = {
+        tee_data = {
             "slope": slope,
             "rating": rating,
             "par": par,
+            "source_fields": _source_fields(row),
         }
+        courses[course]["tees"][tee] = tee_data
 
     return courses
 
@@ -177,7 +199,7 @@ def convert_players_excel_to_json(df):
         if not name or not membership:
             continue
 
-        players.append({
+        player = {
             "name": name,
             "membership": membership,
             "handicap_index": handicap_index,
@@ -187,7 +209,9 @@ def convert_players_excel_to_json(df):
             "Nick2": safe_str(row.get("Nick2")),
             "Nick3": safe_str(row.get("Nick3")),
             "Nick4": safe_str(row.get("Nick4")),
-        })
+            "source_fields": _source_fields(row),
+        }
+        players.append(player)
 
     return players
 
@@ -235,12 +259,15 @@ def extract_month_and_course(df: pd.DataFrame):
 def convert_pairings_excel_to_json(df: pd.DataFrame):
     month_key, course = extract_month_and_course(df)
 
-    df = df.copy()
+    source_df = df.copy()
+    if source_df.shape[1] < 5:
+        raise ValueError("Pairings data must contain at least five columns.")
+    df = source_df.iloc[:, :5].copy()
     df.columns = ["Fourball", "Player 1", "Player 2", "Player 3", "Player 4"]
 
     fourballs = []
 
-    for _, row in df.iterrows():
+    for row_index, row in df.iterrows():
         fb_raw = safe_str(row.get("Fourball"))
         if not fb_raw.isdigit():
             continue
@@ -258,6 +285,7 @@ def convert_pairings_excel_to_json(df: pd.DataFrame):
         fourballs.append({
             "fourball": fb_no,
             "players": players,
+            "source_fields": _source_fields(source_df.loc[row_index]),
         })
 
     return month_key, {
@@ -534,7 +562,13 @@ def convert_goam_scores_workbook_to_json(xls: dict):
     valid_courses = _load_valid_course_names()
 
     for sheet_name, df in xls.items():
-        if _normalize_key(sheet_name) in {"sheet1", "sheet01"}:
+        generic_sheet = _normalize_key(sheet_name) in {"sheet1", "sheet01"}
+        has_month_column = any(safe_str(column).lower() == "month" for column in df.columns)
+        has_course_column = any(
+            safe_str(column).lower().replace("_", " ") in {"course", "course name"}
+            for column in df.columns
+        )
+        if generic_sheet and not (has_month_column and has_course_column):
             skipped.append(
                 {
                     "sheet": safe_str(sheet_name),
@@ -572,6 +606,7 @@ def convert_goam_scores_workbook_to_json(xls: dict):
                 "strokes": strokes,
                 "ips": ips,
                 "team": team,
+                "source_fields": _source_fields(row),
             }
 
             for col in ["Handicap", "NP1", "NP2", "LD1", "LD2", "BG", "BN",
@@ -630,11 +665,40 @@ def delta_load_goam_scores(xls: dict, duplicate_mode="overwrite"):
     save_versioned("data/goam_scores.json", existing, sha=sha)
     return loaded_count, skipped, skipped_duplicates
 
+
+def _validate_scores_csv(frame):
+    month_column = next(
+        (column for column in frame.columns if safe_str(column).lower() == "month"),
+        None,
+    )
+    course_column = next(
+        (
+            column
+            for column in frame.columns
+            if safe_str(column).lower().replace("_", " ") in {"course", "course name"}
+        ),
+        None,
+    )
+    if month_column is None or course_column is None:
+        raise ValueError("GOAM Scores CSV files must include Month and Course columns.")
+
+    months = {safe_str(value) for value in frame[month_column] if safe_str(value)}
+    courses = {safe_str(value) for value in frame[course_column] if safe_str(value)}
+    if len(months) != 1 or len(courses) != 1:
+        raise ValueError(
+            "Each GOAM Scores CSV must contain exactly one non-empty Month and Course."
+        )
+
+
 # -------------------------------------------------------------------
 # MAIN PAGE
 # -------------------------------------------------------------------
 def show_data_manager_page():
     st.title("📂 Data Manager (Admin Only)")
+    st.caption(
+        "Excel and CSV uploads are saved to PostgreSQL tables, which are the "
+        "source of data for the app."
+    )
 
     # ---------------- COURSES ----------------
     st.subheader("📘 Course Information")
@@ -642,21 +706,23 @@ def show_data_manager_page():
         "Optional Latitude and Longitude columns (decimal degrees) place courses "
         "on the Course Map. Provide both coordinates; values can be repeated for each tee."
     )
-    uploaded = st.file_uploader("Upload Course_Information.xlsx", type=["xlsx"])
+    uploaded = st.file_uploader(
+        "Upload Course Information (.xlsx or .csv)", type=["xlsx", "csv"]
+    )
     mode = st.radio("Load Mode", ["FULL", "DELTA"])
 
     if st.button("Process Course Data"):
         if not uploaded:
-            st.error("Please upload Course_Information.xlsx.")
+            st.error("Please upload a Course Information .xlsx or .csv file.")
         else:
             try:
-                df = pd.read_excel(uploaded)
+                df = read_uploaded_table(uploaded)
                 if mode == "FULL":
                     full_load_course_data(df)
-                    st.success("Course data fully replaced.")
+                    st.success("Course data fully replaced in PostgreSQL.")
                 else:
                     delta_load_course_data(df)
-                    st.success("Course data merged (delta load).")
+                    st.success("Course data merged in PostgreSQL.")
 
                 data, sha = read_document("data/course_data.json")
                 st.session_state["course_data"] = data
@@ -669,21 +735,23 @@ def show_data_manager_page():
 
     # ---------------- PLAYERS ----------------
     st.subheader("👥 Players")
-    uploaded_players = st.file_uploader("Upload Players.xlsx", type=["xlsx"], key="players_upload")
+    uploaded_players = st.file_uploader(
+        "Upload Players (.xlsx or .csv)", type=["xlsx", "csv"], key="players_upload"
+    )
     mode_players = st.radio("Load Mode (Players)", ["FULL", "DELTA"], key="players_mode")
 
     if st.button("Process Player Data"):
         if not uploaded_players:
-            st.error("Please upload Players.xlsx.")
+            st.error("Please upload a Players .xlsx or .csv file.")
         else:
             try:
-                df = pd.read_excel(uploaded_players)
+                df = read_uploaded_table(uploaded_players)
                 if mode_players == "FULL":
                     full_load_players(df)
-                    st.success("Players fully replaced.")
+                    st.success("Players fully replaced in PostgreSQL.")
                 else:
                     delta_load_players(df)
-                    st.success("Players merged (delta load).")
+                    st.success("Players merged in PostgreSQL.")
 
                 data, sha = read_document("data/players.json")
                 st.session_state["players"] = data
@@ -696,21 +764,23 @@ def show_data_manager_page():
 
     # ---------------- PAIRINGS ----------------
     st.subheader("⛳ Pairings (GOAM 4-Ball)")
-    uploaded_pairings = st.file_uploader("Upload Pairings.xlsx", type=["xlsx"], key="pairings_upload")
+    uploaded_pairings = st.file_uploader(
+        "Upload Pairings (.xlsx or .csv)", type=["xlsx", "csv"], key="pairings_upload"
+    )
     mode_pairings = st.radio("Load Mode (Pairings)", ["FULL", "DELTA"], key="pairings_mode")
 
     if st.button("Process Pairing Data"):
         if not uploaded_pairings:
-            st.error("Please upload Pairings.xlsx.")
+            st.error("Please upload a Pairings .xlsx or .csv file.")
         else:
             try:
-                df = pd.read_excel(uploaded_pairings, header=0)
+                df = read_uploaded_table(uploaded_pairings)
                 if mode_pairings == "FULL":
                     full_load_pairings(df)
-                    st.success("Pairings fully replaced.")
+                    st.success("Pairings fully replaced in PostgreSQL.")
                 else:
                     delta_load_pairings(df)
-                    st.success("Pairings merged (delta load).")
+                    st.success("Pairings merged in PostgreSQL.")
 
                 data, sha = read_document("data/pairings.json")
                 st.session_state["pairings"] = data
@@ -724,9 +794,13 @@ def show_data_manager_page():
     # ---------------- GOAM SCORES ----------------
     st.subheader("📘 GOAM Scores 2026 (with derived fields)")
     uploaded_scores = st.file_uploader(
-        "Upload GOAM_Scores_2026_upload.xlsx",
-        type=["xlsx"],
+        "Upload GOAM Scores (.xlsx or .csv)",
+        type=["xlsx", "csv"],
         key="goam_scores_upload",
+    )
+    st.caption(
+        "A GOAM Scores CSV must include Month and Course columns. "
+        "Excel workbooks use their worksheet names."
     )
     mode_scores = st.radio("Load Mode (GOAM Scores)", ["FULL", "DELTA"], key="goam_scores_mode")
     duplicate_mode = st.radio(
@@ -739,10 +813,12 @@ def show_data_manager_page():
 
     if st.button("Process GOAM Scores 2026"):
         if not uploaded_scores:
-            st.error("Please upload the GOAM_Scores_2026_upload.xlsx workbook.")
+            st.error("Please upload a GOAM Scores .xlsx or .csv file.")
         else:
             try:
-                xls = pd.read_excel(uploaded_scores, sheet_name=None)
+                xls = read_uploaded_sheets(uploaded_scores)
+                if uploaded_scores.name.lower().endswith(".csv"):
+                    _validate_scores_csv(xls["Sheet1"])
 
                 existing_scores, _ = read_document("data/goam_scores.json")
                 if not isinstance(existing_scores, dict):
@@ -765,7 +841,7 @@ def show_data_manager_page():
                         )
                     else:
                         st.success(
-                            f"GOAM scores fully replaced for 2026 with {loaded_count} month sheet(s)."
+                            f"GOAM scores in PostgreSQL were replaced with {loaded_count} month sheet(s)."
                         )
                     skipped_duplicates = []
                 else:
@@ -780,7 +856,7 @@ def show_data_manager_page():
                         )
                     else:
                         st.success(
-                            f"GOAM scores merged (delta load) with {loaded_count} month sheet(s)."
+                            f"GOAM scores in PostgreSQL were merged with {loaded_count} month sheet(s)."
                         )
 
                 if skipped_duplicates:

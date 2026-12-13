@@ -132,7 +132,7 @@ class BatchLookupTests(unittest.TestCase):
         ui.file_uploader.return_value = uploaded
         ui.form_submit_button.return_value = True
         with patch("apps.handicap_lookup.st", ui), \
-             patch("apps.handicap_lookup.pd.read_excel", return_value=frame), \
+             patch("apps.handicap_lookup.read_uploaded_table", return_value=frame), \
              patch("apps.handicap_lookup.handicap_session"), \
              patch("apps.handicap_lookup.lookup_handicap", side_effect=[("Jane", 0.0), HandicapLookupError("Search failed.")]), \
              patch("apps.handicap_lookup.create_handicap_lookup_run", return_value=42) as create_run, \
@@ -169,7 +169,7 @@ class BatchLookupTests(unittest.TestCase):
         ui.file_uploader.return_value = uploaded
         ui.form_submit_button.return_value = True
         with patch("apps.handicap_lookup.st", ui), \
-             patch("apps.handicap_lookup.pd.read_excel", return_value=frame), \
+             patch("apps.handicap_lookup.read_uploaded_table", return_value=frame), \
              patch("apps.handicap_lookup.create_handicap_lookup_run", return_value=42), \
              patch("apps.handicap_lookup.complete_handicap_lookup_run") as complete_run, \
              patch("apps.handicap_lookup.handicap_session", side_effect=HandicapLookupError("Login failed.")):

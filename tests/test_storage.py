@@ -136,6 +136,20 @@ class DatabaseUrlConfigurationTests(unittest.TestCase):
         )
 
 
+class RelationalDocumentReadTests(unittest.TestCase):
+    @patch("utils.storage.connect")
+    def test_relational_dataset_does_not_fall_back_to_document_json(self, connect_mock):
+        connection = MagicMock()
+        connect_mock.return_value.__enter__.return_value = connection
+        connection.execute.return_value.fetchone.return_value = None
+
+        self.assertEqual(read_document("data/players.json"), (None, None))
+        connection.execute.assert_called_once_with(
+            "SELECT version FROM goam_dataset_versions WHERE name = %s",
+            ("data/players.json",),
+        )
+
+
 class HandicapLookupStorageTests(unittest.TestCase):
     @patch("utils.storage.connect")
     def test_initialization_creates_lookup_history_table(self, connect_mock):
