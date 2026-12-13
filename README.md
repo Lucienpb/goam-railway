@@ -9,9 +9,17 @@ memory.
 The Hugging Face AI chat is not included. Single-player handicap lookup and
 admin-only Excel batch lookup use a headless Chromium browser hosted on Railway
 to log in directly to Handicaps.co.za. HNA credentials are entered for each
-lookup or batch and are not saved to PostgreSQL. A batch logs in once and searches
-sequentially; results and errors are shown before download. Excel membership
-numbers should be stored as text to preserve leading zeroes.
+lookup or batch and are not saved to PostgreSQL. Each batch lookup's spreadsheet
+rows and results are retained in PostgreSQL for history; credential fields are
+excluded. These runs are stored in `goam_handicap_lookup_runs`. A batch logs in
+once and searches sequentially; results and errors are shown before download.
+Excel membership numbers should be stored as text to preserve leading zeroes.
+
+The Course Map uses optional `Latitude` and `Longitude` columns in
+`Course_Information.xlsx` (decimal degrees). Include both values for each
+course; they may be repeated across tee rows. Existing locations are preserved
+when a full course-data upload omits the coordinate columns. On the map, select
+a marker to view its tee names, slope ratings, course ratings and pars.
 
 New users can register with their name, email and password, and may provide an
 optional HNA membership number. The number is stored as entered (including

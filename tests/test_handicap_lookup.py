@@ -3,8 +3,14 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+from openpyxl import load_workbook
 
-from apps.handicap_lookup import _batch_columns, _batch_row, show_batch_lookup
+from apps.handicap_lookup import (
+    _batch_columns,
+    _batch_row,
+    _spreadsheet_rows,
+    show_batch_lookup,
+)
 from utils.handicap_scraper import HandicapLookupError, lookup_handicap
 
 
@@ -95,24 +101,82 @@ class BatchLookupTests(unittest.TestCase):
         lookup.assert_not_called()
         self.assertEqual(result["status"], "Invalid or missing cap.")
 
-    def test_batch_export_reports_failures_without_using_cap(self):
-        uploaded = io.BytesIO()
-        pd.DataFrame({"Membership": ["00123", "00456"], "Cap": [10, 12]}).to_excel(uploaded, index=False)
-        uploaded.seek(0)
+    def test_batch_spreadsheet_rows_exclude_credential_columns(self):
+        frame = pd.DataFrame({
+            "Membership": ["00123"],
+            "Cap": ["10"],
+            "Name": ["Jane"],
+            "Club": ["GOAM"],
+            "HNA Password": ["must not persist"],
+        })
+
+        rows = _spreadsheet_rows(frame)
+
+        self.assertEqual(rows, [{
+            "Membership": "00123",
+            "Cap": "10",
+            "Name": "Jane",
+            "Club": "GOAM",
+        }])
+
+    def test_batch_export_persists_spreadsheet_and_results(self):
+        frame = pd.DataFrame({
+            "Membership": ["00123", "00456"],
+            "Cap": [10, 12],
+            "Division": ["A", "B"],
+            "HNA Password": ["must not persist", "must not persist"],
+        })
+        uploaded = io.BytesIO(b"spreadsheet")
         ui = MagicMock()
         ui.text_input.side_effect = ["user", "password"]
         ui.file_uploader.return_value = uploaded
         ui.form_submit_button.return_value = True
         with patch("apps.handicap_lookup.st", ui), \
+             patch("apps.handicap_lookup.pd.read_excel", return_value=frame), \
              patch("apps.handicap_lookup.handicap_session"), \
-             patch("apps.handicap_lookup.lookup_handicap", side_effect=[("Jane", 0.0), HandicapLookupError("Search failed.")]):
+             patch("apps.handicap_lookup.lookup_handicap", side_effect=[("Jane", 0.0), HandicapLookupError("Search failed.")]), \
+             patch("apps.handicap_lookup.create_handicap_lookup_run", return_value=42) as create_run, \
+             patch("apps.handicap_lookup.complete_handicap_lookup_run") as complete_run:
             show_batch_lookup(None)
-        output = pd.read_excel(io.BytesIO(ui.download_button.call_args.kwargs["data"]), dtype={"membership": str})
-        self.assertEqual(output.loc[0, "membership"], "00123")
-        self.assertEqual(output.loc[0, "final_index"], 0)
-        self.assertTrue(pd.isna(output.loc[1, "final_index"]))
-        self.assertEqual(output.loc[1, "status"], "Search failed.")
+
+        source_rows = create_run.call_args.args[0]
+        self.assertEqual(source_rows[0]["Membership"], "00123")
+        self.assertEqual(source_rows[0]["Division"], "A")
+        self.assertNotIn("HNA Password", source_rows[0])
+        self.assertNotIn("password", str(source_rows).lower())
+        self.assertEqual(complete_run.call_args.args[0], 42)
+        self.assertEqual(complete_run.call_args.args[2], "completed")
+        stored_results = complete_run.call_args.args[1]
+        self.assertEqual(stored_results[0]["membership"], "00123")
+        self.assertEqual(stored_results[0]["handicap_index_scraped"], 0.0)
+        self.assertEqual(stored_results[1]["status"], "Search failed.")
+
+        output_file = io.BytesIO(ui.download_button.call_args.kwargs["data"])
+        sheet = load_workbook(output_file, read_only=True, data_only=True).active
+        rows = list(sheet.values)
+        columns = {name: index for index, name in enumerate(rows[0])}
+        self.assertEqual(rows[1][columns["membership"]], "00123")
+        self.assertEqual(rows[1][columns["final_index"]], 0)
+        self.assertIsNone(rows[2][columns["final_index"]])
+        self.assertEqual(rows[2][columns["status"]], "Search failed.")
         ui.warning.assert_called_once()
+
+    def test_batch_lookup_failure_is_retained_in_history(self):
+        uploaded = io.BytesIO(b"spreadsheet")
+        frame = pd.DataFrame({"Membership": ["00123"], "Cap": [10]})
+        ui = MagicMock()
+        ui.text_input.side_effect = ["user", "password"]
+        ui.file_uploader.return_value = uploaded
+        ui.form_submit_button.return_value = True
+        with patch("apps.handicap_lookup.st", ui), \
+             patch("apps.handicap_lookup.pd.read_excel", return_value=frame), \
+             patch("apps.handicap_lookup.create_handicap_lookup_run", return_value=42), \
+             patch("apps.handicap_lookup.complete_handicap_lookup_run") as complete_run, \
+             patch("apps.handicap_lookup.handicap_session", side_effect=HandicapLookupError("Login failed.")):
+            show_batch_lookup(None)
+
+        complete_run.assert_called_once_with(42, [], "failed")
+        ui.error.assert_called_once_with("Login failed.")
 
 
 if __name__ == "__main__":

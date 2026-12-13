@@ -6,6 +6,7 @@ import streamlit as st
 import pandas as pd
 from datetime import datetime
 import json
+import math
 
 from utils.storage import read_document, save_versioned
 
@@ -44,6 +45,21 @@ def safe_int(value, default=0):
         return default
 
 
+def _course_coordinate(row, column, course, minimum, maximum):
+    value = safe_str(row.get(column))
+    if not value:
+        return None
+    try:
+        coordinate = float(value)
+    except ValueError as exc:
+        raise ValueError(f"{column} for {course} must be a number.") from exc
+    if not math.isfinite(coordinate) or not minimum <= coordinate <= maximum:
+        raise ValueError(
+            f"{column} for {course} must be between {minimum} and {maximum}."
+        )
+    return coordinate
+
+
 # -------------------------------------------------------------------
 # COURSES SECTION
 # -------------------------------------------------------------------
@@ -62,12 +78,31 @@ def convert_course_excel_to_json(df: pd.DataFrame):
         if not course or not tee:
             continue
 
+        latitude = _course_coordinate(row, "Latitude", course, -90, 90)
+        longitude = _course_coordinate(row, "Longitude", course, -180, 180)
+        if (latitude is None) != (longitude is None):
+            raise ValueError(f"Provide both Latitude and Longitude for {course}.")
+
         slope = safe_float(row.get("Slope Rating"))
         rating = safe_float(row.get("Course Rating"))
         par = safe_int(row.get("Par"))
 
         if course not in courses:
             courses[course] = {"tees": {}}
+        if latitude is not None:
+            existing_location = (
+                courses[course].get("latitude"),
+                courses[course].get("longitude"),
+            )
+            if existing_location[0] is not None and existing_location != (
+                latitude,
+                longitude,
+            ):
+                raise ValueError(
+                    f"Latitude and Longitude must match across all tee rows for {course}."
+                )
+            courses[course]["latitude"] = latitude
+            courses[course]["longitude"] = longitude
 
         courses[course]["tees"][tee] = {
             "slope": slope,
@@ -80,8 +115,17 @@ def convert_course_excel_to_json(df: pd.DataFrame):
 
 def full_load_course_data(df: pd.DataFrame):
     data = convert_course_excel_to_json(df)
-    _, sha = read_document("data/course_data.json")
+    existing, sha = read_document("data/course_data.json")
+    if isinstance(existing, dict):
+        for course, course_info in data.items():
+            previous = existing.get(course)
+            if not isinstance(previous, dict):
+                continue
+            for coordinate in ("latitude", "longitude"):
+                if coordinate not in course_info and coordinate in previous:
+                    course_info[coordinate] = previous[coordinate]
     save_versioned("data/course_data.json", data, sha=sha)
+
 
 def delta_load_course_data(df: pd.DataFrame):
     existing, sha = read_document("data/course_data.json")
@@ -96,6 +140,9 @@ def delta_load_course_data(df: pd.DataFrame):
         else:
             existing[course].setdefault("tees", {})
             existing[course]["tees"].update(data["tees"])
+            for coordinate in ("latitude", "longitude"):
+                if coordinate in data:
+                    existing[course][coordinate] = data[coordinate]
 
     save_versioned("data/course_data.json", existing, sha=sha)
 
@@ -585,6 +632,10 @@ def show_data_manager_page():
 
     # ---------------- COURSES ----------------
     st.subheader("📘 Course Information")
+    st.caption(
+        "Optional Latitude and Longitude columns (decimal degrees) place courses "
+        "on the Course Map. Provide both coordinates; values can be repeated for each tee."
+    )
     uploaded = st.file_uploader("Upload Course_Information.xlsx", type=["xlsx"])
     mode = st.radio("Load Mode", ["FULL", "DELTA"])
 

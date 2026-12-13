@@ -6,6 +6,7 @@ import streamlit as st
 
 from admin.data_manager_page import show_data_manager_page
 from admin.user_data_page import show_user_data_page
+from apps.course_map import show_course_map
 from apps.pairing_app import run as run_pairing_app
 from apps.scores_app import run_scores_app
 from apps.handicap_lookup import show_batch_lookup, show_single_lookup
@@ -83,7 +84,11 @@ st.sidebar.markdown("---")
 page = st.session_state.get("page", "profile")
 groups = {
     "📘 Scores": {"Leaderboards": "leaderboards", "Scorecards": "scorecards", "Poster Scoreboard": "poster"},
-    "🏌️ Handicap": {"Single Player Lookup": "handicap_single", "Calculator": "handicap"},
+    "🏌️ Handicap": {
+        "Single Player Lookup": "handicap_single",
+        "Calculator": "handicap",
+        "Course Map": "course_map",
+    },
     "⛳ Pairings": {"Matrix": "matrix"},
 }
 if role == "admin":
@@ -125,6 +130,8 @@ elif page in ("handicap_single", "handicap_batch"):
         show_single_lookup(course_data)
     else:
         show_batch_lookup(course_data)
+elif page == "course_map":
+    show_course_map()
 elif page == "handicap":
     st.header("Handicap Calculator")
     index = st.number_input("Handicap Index", min_value=0.0, max_value=54.0, step=0.1)

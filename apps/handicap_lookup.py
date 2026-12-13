@@ -1,4 +1,5 @@
 import io
+import json
 import math
 from datetime import datetime
 from zipfile import BadZipFile
@@ -9,6 +10,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 from utils.handicap_calculator import calculate_course_handicap, render_course_tee_selector
 from utils.handicap_scraper import HandicapLookupError, handicap_session, lookup_handicap
+from utils.storage import complete_handicap_lookup_run, create_handicap_lookup_run
 
 
 def _course_tee(course_data, key):
@@ -68,6 +70,25 @@ def _batch_columns(frame):
     if frame.empty:
         raise ValueError("The Excel file contains no player rows.")
     return member, cap, name
+
+
+def _spreadsheet_rows(frame):
+    credential_terms = (
+        "password",
+        "passcode",
+        "credential",
+        "secret",
+        "username",
+        "user name",
+        "user",
+        "login",
+    )
+    columns = [
+        column
+        for column in frame.columns
+        if not any(term in str(column).strip().lower() for term in credential_terms)
+    ]
+    return json.loads(frame.loc[:, columns].to_json(orient="records", date_format="iso"))
 
 
 def _batch_row(page, member, cap, fallback_name, tee):
@@ -133,6 +154,7 @@ def show_batch_lookup(course_data):
         st.error(f"Cannot read the player spreadsheet: {exc}")
         return
 
+    run_id = create_handicap_lookup_run(_spreadsheet_rows(frame))
     results = []
     progress = st.progress(0)
     try:
@@ -142,15 +164,20 @@ def show_batch_lookup(course_data):
                 results.append(_batch_row(page, row[member_col], row[cap_col], fallback, tee))
                 progress.progress(position / len(frame))
     except HandicapLookupError as exc:
+        complete_handicap_lookup_run(run_id, results, "failed")
         st.error(str(exc))
+        st.caption(f"Failed batch run #{run_id} was saved to PostgreSQL history.")
         return
 
     output = pd.DataFrame(results)
+    stored_results = json.loads(output.to_json(orient="records", date_format="iso"))
+    complete_handicap_lookup_run(run_id, stored_results, "completed")
     failures = sum(row["status"] != "OK" for row in results)
     if failures:
         st.warning(f"{failures} player(s) could not be fully processed. Check the status column.")
     else:
         st.success(f"Processed {len(results)} player(s).")
+    st.caption(f"Batch run #{run_id} was saved to PostgreSQL history.")
     st.dataframe(output)
     excel = io.BytesIO()
     with pd.ExcelWriter(excel, engine="xlsxwriter", engine_kwargs={"options": {"strings_to_formulas": False}}) as writer:

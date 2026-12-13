@@ -25,7 +25,16 @@ from auth.auth import (
     verify_user,
 )
 from migrate import load_import, migrate
-from utils.storage import ConcurrentUpdateError, document_name, read_document, update_document, write_document
+from utils.storage import (
+    ConcurrentUpdateError,
+    complete_handicap_lookup_run,
+    create_handicap_lookup_run,
+    document_name,
+    initialize,
+    read_document,
+    update_document,
+    write_document,
+)
 
 
 def make_source(path):
@@ -97,6 +106,35 @@ class ImportValidationTests(unittest.TestCase):
         for path in ("../data/users.json", "data/../user.json", "/data/user.json"):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 document_name(path)
+
+
+class HandicapLookupStorageTests(unittest.TestCase):
+    @patch("utils.storage.connect")
+    def test_initialization_creates_lookup_history_table(self, connect_mock):
+        connection = MagicMock()
+        connect_mock.return_value.__enter__.return_value = connection
+
+        initialize()
+
+        statements = [call.args[0] for call in connection.execute.call_args_list]
+        self.assertTrue(any("CREATE TABLE IF NOT EXISTS goam_handicap_lookup_runs" in sql
+                            for sql in statements))
+
+    @patch("utils.storage.connect")
+    def test_lookup_run_is_inserted_and_completed(self, connect_mock):
+        connection = MagicMock()
+        connect_mock.return_value.__enter__.return_value = connection
+        connection.execute.return_value.fetchone.return_value = (42,)
+
+        run_id = create_handicap_lookup_run([{"Membership": "00123"}])
+        complete_handicap_lookup_run(
+            run_id, [{"membership": "00123", "status": "OK"}], "completed"
+        )
+
+        self.assertEqual(run_id, 42)
+        statements = [call.args[0] for call in connection.execute.call_args_list]
+        self.assertIn("INSERT INTO goam_handicap_lookup_runs", statements[0])
+        self.assertIn("UPDATE goam_handicap_lookup_runs", statements[1])
 
 
 class NavigationTests(unittest.TestCase):
