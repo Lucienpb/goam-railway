@@ -144,6 +144,12 @@ class RegistrationTests(unittest.TestCase):
     def test_registration_creates_unverified_member_account(self):
         from auth.auth import verify_password
 
+        admin_emails_patch = patch("auth.auth._verified_admin_emails", return_value=[])
+        admin_emails_patch.start()
+        self.addCleanup(admin_emails_patch.stop)
+        email_patch = patch("auth.auth.send_email")
+        email_patch.start()
+        self.addCleanup(email_patch.stop)
         conn_patch = patch("auth.auth.connect")
         conn = conn_patch.start()
         self.addCleanup(conn_patch.stop)
@@ -165,6 +171,9 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(optional_account["hna_number"], "")
 
     def test_registration_rejects_duplicate_and_invalid_values(self):
+        admin_emails_patch = patch("auth.auth._verified_admin_emails", return_value=[])
+        admin_emails_patch.start()
+        self.addCleanup(admin_emails_patch.stop)
         conn_patch = patch("auth.auth.connect")
         conn = conn_patch.start()
         self.addCleanup(conn_patch.stop)
@@ -182,6 +191,33 @@ class RegistrationTests(unittest.TestCase):
         ):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 register_user(*values)
+
+    def test_registration_sends_confirmation_and_admin_alert(self):
+        with patch(
+            "auth.auth._verified_admin_emails",
+            return_value=["admin@example.test"],
+        ), patch("auth.auth._insert_user"), patch("auth.auth.send_email") as send:
+            warnings = register_user(
+                "New Member", "member@example.test", "password-123", "0012345"
+            )
+
+        self.assertEqual(warnings, [])
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(send.call_args_list[0].args[0], "member@example.test")
+        self.assertEqual(send.call_args_list[0].args[1], "GOAM registration received")
+        self.assertEqual(send.call_args_list[1].args[0], "admin@example.test")
+        self.assertEqual(send.call_args_list[1].args[1], "New GOAM registration")
+
+    def test_registration_succeeds_when_email_is_not_configured(self):
+        with patch("auth.auth._verified_admin_emails", return_value=[]), \
+             patch("auth.auth._insert_user") as insert, \
+             patch.dict(os.environ, {}, clear=True):
+            warnings = register_user(
+                "New Member", "member@example.test", "password-123"
+            )
+
+        insert.assert_called_once()
+        self.assertTrue(any("RESEND_API_KEY and EMAIL_FROM" in warning for warning in warnings))
 
     def test_approval_rejects_hna_number_used_by_another_approved_account(self):
         conn_patch = patch("auth.auth.connect")
@@ -214,9 +250,17 @@ class RegistrationTests(unittest.TestCase):
             MagicMock(fetchone=MagicMock(return_value=(user,))),
             MagicMock(),
         ]
-        verify_user("member@example.test")
+        with patch("auth.auth.send_email") as send:
+            warnings = verify_user("member@example.test")
         self.assertTrue(database.execute.call_args.args[1][0].obj["verified"])
         self.assertEqual(database.execute.call_count, 2)
+        self.assertEqual(warnings, [])
+        send.assert_called_once_with(
+            "member@example.test",
+            "Your GOAM account has been approved",
+            "Hello member@example.test,\n\n"
+            "An administrator has approved your GOAM account. You can now sign in.",
+        )
 
     def test_registration_form_requires_matching_passwords_and_shows_pending_status(self):
         from streamlit.testing.v1 import AppTest
@@ -286,6 +330,29 @@ class RegistrationTests(unittest.TestCase):
             "This HNA number is already assigned to another approved account.",
             [error.value for error in app.error],
         )
+
+    def test_admin_shows_approval_success_when_email_is_sent(self):
+        from streamlit.testing.v1 import AppTest
+        from auth import admin_page
+
+        with patch.object(
+            admin_page,
+            "list_users",
+            return_value={
+                "pending@example.test": {
+                    "role": "member",
+                    "verified": False,
+                }
+            },
+        ), patch.object(admin_page, "verify_user", return_value=[]):
+            app = AppTest.from_string(
+                "from auth.admin_page import show_admin_page\n"
+                "show_admin_page('admin@example.test')"
+            ).run()
+            next(button for button in app.button if button.label == "Verify user").click().run()
+
+        self.assertFalse(app.exception)
+        self.assertIn("User approved.", [message.value for message in app.success])
 
     def test_profile_displays_registered_hna_number_without_linked_player(self):
         from streamlit.testing.v1 import AppTest

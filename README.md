@@ -21,6 +21,21 @@ User Management before sign-in. Email verification and password reset links are
 not configured; administrators can also create verified accounts and reset
 passwords in User Management.
 
+## Email notifications
+
+The app can send registration confirmations, new-registration alerts to
+verified administrators, and account-approval notices through Resend. Configure
+these Railway service variables:
+
+- `RESEND_API_KEY`: an API key from Resend.
+- `EMAIL_FROM`: a sender such as `GOAM <noreply@mail.example.com>`.
+
+Resend requires a domain you own to be added and verified before it can send to
+members. Add the domain in Resend and publish its requested DNS records with
+your domain provider. Without these variables, account registration and
+approval still work, but the app displays a warning that the email could not
+be sent. Never put the API key in source control or paste it into chat.
+
 ## Deploy
 
 1. Create a Railway project with a PostgreSQL service and an application

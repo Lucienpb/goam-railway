@@ -1,10 +1,14 @@
+import logging
 import re
 from datetime import datetime, timezone
 
 import bcrypt
 from psycopg.types.json import Jsonb
 
+from auth.email import EmailDeliveryError, send_email
 from utils.storage import connect, read_document
+
+logger = logging.getLogger(__name__)
 
 
 def normalize_email(email):
@@ -28,6 +32,24 @@ def _insert_user(email, user):
         ).fetchone()
         if result is None:
             raise ValueError("An account with this email already exists.")
+
+
+def _verified_admin_emails():
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT email FROM goam_users "
+            "WHERE data->>'role' = 'admin' AND data->>'verified' = 'true'"
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def _send_notification(recipients, subject, body, notification_name):
+    try:
+        send_email(recipients, subject, body)
+    except EmailDeliveryError as exc:
+        logger.warning("Could not send %s email notification: %s", notification_name, exc)
+        return f"{notification_name} email could not be sent: {exc}"
+    return None
 
 
 def get_user(email):
@@ -89,6 +111,14 @@ def verify_user(email):
         conn.execute(
             "UPDATE goam_users SET data = %s WHERE email = %s", (Jsonb(user), email)
         )
+    warning = _send_notification(
+        email,
+        "Your GOAM account has been approved",
+        f"Hello {user.get('name') or email},\n\n"
+        "An administrator has approved your GOAM account. You can now sign in.",
+        "Account approval",
+    )
+    return [warning] if warning else []
 
 
 def create_user(email, password, role):
@@ -124,7 +154,34 @@ def register_user(name, email, password, hna_number=""):
         "verified": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
+    admin_emails = _verified_admin_emails()
     _insert_user(email, user)
+    warnings = []
+    warning = _send_notification(
+        email,
+        "GOAM registration received",
+        f"Hello {name},\n\n"
+        "We received your GOAM registration. An administrator must approve your "
+        "account before you can sign in.",
+        "Registration confirmation",
+    )
+    if warning:
+        warnings.append(warning)
+    if admin_emails:
+        for admin_email in admin_emails:
+            warning = _send_notification(
+                admin_email,
+                "New GOAM registration",
+                f"A new GOAM registration is awaiting approval.\n\n"
+                f"Name: {name}\nEmail: {email}\n\n"
+                "Sign in to GOAM and review it in User Management.",
+                "New registration alert",
+            )
+            if warning:
+                warnings.append(warning)
+    else:
+        warnings.append("No verified admin account is available for registration alerts.")
+    return warnings
 
 
 def delete_user(email):

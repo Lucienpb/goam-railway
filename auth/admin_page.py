@@ -5,6 +5,12 @@ from auth.auth import create_user, delete_user, list_users, reset_password, upda
 
 def show_admin_page(admin_email):
     st.title("User Management")
+    approval_notice = st.session_state.pop("approval_notice", None)
+    if approval_notice is not None:
+        st.success("User approved.")
+        for warning in approval_notice:
+            st.warning(warning)
+
     with st.expander("Add User"):
         with st.form("create_user"):
             email = st.text_input("Email")
@@ -33,11 +39,11 @@ def show_admin_page(admin_email):
                     st.rerun()
             if not user.get("verified") and st.button("Verify user", key=f"verify_{email}"):
                 try:
-                    verify_user(email)
+                    email_warnings = verify_user(email)
                 except ValueError as exc:
                     st.error(str(exc))
                 else:
-                    st.success("User approved.")
+                    st.session_state["approval_notice"] = email_warnings
                     st.rerun()
             password = st.text_input("New password", type="password", key=f"password_{email}")
             if st.button("Reset password", key=f"reset_{email}"):

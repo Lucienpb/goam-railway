@@ -56,10 +56,14 @@ def show_login_page():
                 st.error("Passwords do not match.")
             else:
                 try:
-                    register_user(name, register_email, new_password, hna_number)
+                    email_warnings = register_user(
+                        name, register_email, new_password, hna_number
+                    )
                 except ValueError as exc:
                     st.error(str(exc))
                 else:
                     st.success(
                         "Registration received. An administrator must approve your account before you can sign in."
                     )
+                    for warning in email_warnings:
+                        st.warning(warning)
