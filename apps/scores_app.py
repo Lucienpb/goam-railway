@@ -684,9 +684,8 @@ def show_scoreboard_poster():
                 },
             )
             st.session_state["poster_image_bytes"] = image_bytes
-            st.session_state["poster_image_filename"] = (
-                f"GOAM_{scoreboard_month.replace("'", "").replace(' ', '_')}_Poster.png"
-            )
+            filename_month = scoreboard_month.replace("'", "").replace(" ", "_")
+            st.session_state["poster_image_filename"] = f"GOAM_{filename_month}_Poster.png"
 
     image_bytes = st.session_state.get("poster_image_bytes")
     if image_bytes:
