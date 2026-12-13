@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import logging
 from pathlib import Path
 
 import streamlit as st
@@ -27,7 +28,8 @@ def initialize_storage():
 try:
     initialize_storage()
 except Exception as exc:
-    st.error(f"Cannot initialize PostgreSQL: {exc}")
+    logging.error("PostgreSQL initialization failed (%s)", type(exc).__name__)
+    st.error("Cannot initialize PostgreSQL. Check the application configuration and deployment logs.")
     st.stop()
 
 if not st.session_state.get("authenticated"):
