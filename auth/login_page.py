@@ -7,6 +7,10 @@ from auth.auth import authenticate, get_player_name, normalize_email
 
 def show_login_page():
     st.title("GOAM Admin Login")
+    st.markdown(
+        '<style>[data-testid="stForm"] { max-width: 80ch; }</style>',
+        unsafe_allow_html=True,
+    )
     with st.form("login"):
         email = st.text_input("Email Address")
         password = st.text_input("Password", type="password")
