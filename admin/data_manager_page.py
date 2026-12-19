@@ -502,8 +502,15 @@ def compute_derived_fields(players):
             "fines_total": 0,
         }
 
-    best_gross_player = min(players, key=lambda p: p.get("strokes", 9999))
-    best_gross = best_gross_player.get("name")
+    gross_players = [
+        p for p in players
+        if p.get("strokes") is not None
+        and p.get("strokes") != ""
+    ]
+    best_gross = (
+        min(gross_players, key=lambda p: p["strokes"]).get("name")
+        if gross_players else None
+    )
 
     for p in players:
         hcp = p.get("handicap")
@@ -519,10 +526,21 @@ def compute_derived_fields(players):
     nett_players = [p for p in players if p.get("nett") is not None]
     best_nett = min(nett_players, key=lambda p: p["nett"])["name"] if nett_players else None
 
-    ox_nau_player = min(players, key=lambda p: p.get("ips", 9999))
-    ox_nau = ox_nau_player.get("name")
+    ips_players = [
+        p for p in players
+        if p.get("ips") is not None
+        and p.get("ips") != ""
+    ]
+    ox_nau = (
+        min(ips_players, key=lambda p: p["ips"]).get("name")
+        if ips_players else None
+    )
 
-    placements_sorted = sorted(players, key=lambda p: p.get("ips", 0), reverse=True)
+    placements_sorted = sorted(
+        ips_players,
+        key=lambda p: p.get("ips", 0),
+        reverse=True,
+    )
     placements = [
         {"position": i + 1, "name": p.get("name"), "ips": p.get("ips")}
         for i, p in enumerate(placements_sorted)
@@ -597,8 +615,8 @@ def convert_goam_scores_workbook_to_json(xls: dict):
             if not name:
                 continue
 
-            strokes = safe_int(row.get("Strokes"))
-            ips = safe_int(row.get("IPS"))
+            strokes = safe_int(row.get("Strokes"), default=None)
+            ips = safe_int(row.get("IPS"), default=None)
             team = safe_str(row.get("LIV"))
 
             player = {
@@ -688,6 +706,32 @@ def _validate_scores_csv(frame):
         raise ValueError(
             "Each GOAM Scores CSV must contain exactly one non-empty Month and Course."
         )
+
+    normalized_columns = {
+        safe_str(column).lower().replace("_", " ").strip(): column
+        for column in frame.columns
+    }
+    if "name" not in normalized_columns:
+        raise ValueError("GOAM Scores CSV files must include a Name column.")
+    if "strokes" not in normalized_columns:
+        raise ValueError("GOAM Scores CSV files must include a Strokes column.")
+    if "ips" not in normalized_columns:
+        raise ValueError("GOAM Scores CSV files must include an IPS column.")
+
+    required_fields = [
+        normalized_columns["name"],
+        normalized_columns["strokes"],
+        normalized_columns["ips"],
+    ]
+    for row_index, row in frame.iterrows():
+        name = safe_str(row.get(normalized_columns["name"]))
+        if not name:
+            continue
+        for column in required_fields:
+            if safe_str(row.get(column)) == "":
+                raise ValueError(
+                    f"GOAM Scores CSV row {row_index + 2} has a missing {safe_str(column)} value."
+                )
 
 
 # -------------------------------------------------------------------

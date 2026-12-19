@@ -352,6 +352,48 @@ def _generated_scorecard_to_rows():
     return pd.DataFrame(out), None
 
 
+def _build_direct_round_players(records):
+    players = []
+    invalid_rows = []
+    seen_names = set()
+
+    for idx, row in enumerate(records, 1):
+        name = str(row.get("Name", "")).strip()
+        if not name:
+            continue
+
+        if name.lower() in seen_names:
+            invalid_rows.append((idx, f"Duplicate player name: {name}"))
+            continue
+        seen_names.add(name.lower())
+
+        strokes = _to_int_or_none(row.get("Strokes"))
+        ips = _to_int_or_none(row.get("IPS"))
+        if strokes is None or ips is None:
+            invalid_rows.append((idx, f"Strokes and IPS are required for {name}"))
+            continue
+        if strokes < 18 or strokes > 300:
+            invalid_rows.append((idx, f"Strokes for {name} must be between 18 and 300"))
+            continue
+        if ips < 0 or ips > 72:
+            invalid_rows.append((idx, f"IPS for {name} must be between 0 and 72"))
+            continue
+
+        player = {
+            "name": name,
+            "strokes": strokes,
+            "ips": ips,
+            "team": str(row.get("LIV", "")).strip(),
+        }
+        handicap = _to_int_or_none(row.get("Handicap"))
+        if handicap is not None:
+            player["handicap"] = handicap
+            player["nett"] = strokes - handicap
+        players.append(player)
+
+    return players, invalid_rows
+
+
 def _to_float_or_none(value):
     try:
         if value is None:
@@ -721,6 +763,97 @@ def show_scorecards():
 
     if choice in course_sheets:
         st.dataframe(course_sheets[choice], hide_index=True, use_container_width=True)
+
+    st.subheader("✍️ Enter a Round")
+
+    course_data = load_json("data/course_data.json")
+    courses = sorted(course_data.keys()) if isinstance(course_data, dict) else []
+    players_data = load_json("data/players.json")
+    player_rows = []
+    if isinstance(players_data, list):
+        for player in players_data:
+            if not isinstance(player, dict):
+                continue
+            name = str(player.get("name", "")).strip()
+            if name:
+                player_rows.append({
+                    "Name": name,
+                    "Strokes": None,
+                    "IPS": None,
+                    "LIV": str(player.get("team", "")).strip(),
+                    "Handicap": _to_int_or_none(player.get("handicap_index")),
+                })
+
+    direct_month = st.text_input(
+        "Month key",
+        value="",
+        key="direct_round_month",
+        help="Example: Jan'26",
+    )
+    direct_course = st.selectbox(
+        "Course",
+        options=courses,
+        index=0 if courses else None,
+        key="direct_round_course",
+    )
+
+    direct_df = pd.DataFrame(
+        player_rows,
+        columns=["Name", "Strokes", "IPS", "LIV", "Handicap"],
+    )
+    direct_editor = st.data_editor(
+        direct_df,
+        hide_index=True,
+        use_container_width=True,
+        num_rows="dynamic",
+        column_config={
+            "Strokes": st.column_config.NumberColumn(
+                "Strokes", min_value=18, max_value=300, step=1
+            ),
+            "IPS": st.column_config.NumberColumn(
+                "IPS", min_value=0, max_value=72, step=1
+            ),
+            "Handicap": st.column_config.NumberColumn(
+                "Handicap", min_value=-36, max_value=54, step=1
+            ),
+        },
+        key="direct_round_editor",
+    )
+
+    if st.button("Publish entered round", key="publish_direct_round"):
+        month_key = direct_month.strip()
+        course_name = str(direct_course).strip() if direct_course is not None else ""
+        if not month_key:
+            st.error("Month key is required.")
+        elif not course_name:
+            st.error("Course is required.")
+        else:
+            records = direct_editor.fillna("").to_dict(orient="records")
+            players, invalid_rows = _build_direct_round_players(records)
+            if invalid_rows:
+                for _, message in invalid_rows:
+                    st.error(message)
+            elif not players:
+                st.error("Enter at least one player score.")
+            else:
+                existing_scores = goam_scores if isinstance(goam_scores, dict) else {}
+                if month_key in existing_scores:
+                    st.warning(
+                        f"{month_key} already exists and will be overwritten."
+                    )
+
+                def publish(scores):
+                    if not isinstance(scores, dict):
+                        raise ValueError("Stored GOAM scores are invalid.")
+                    scores[month_key] = {
+                        "course": course_name,
+                        "players": players,
+                    }
+                    return scores
+
+                update_document("data/goam_scores.json", publish, {})
+                st.success(f"Published entered round under {month_key}.")
+                st.rerun()
 
     st.subheader("🧾 Scorecard from 4-Ball Generator")
     generated_scorecard = load_json("data/generated_scorecard.json")

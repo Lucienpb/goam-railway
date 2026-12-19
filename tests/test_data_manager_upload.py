@@ -9,6 +9,7 @@ from admin.data_manager_page import (
     convert_players_excel_to_json,
     _validate_scores_csv,
 )
+from apps.scores_app import _build_direct_round_players
 
 
 class DataManagerUploadTests(unittest.TestCase):
@@ -69,10 +70,51 @@ class DataManagerUploadTests(unittest.TestCase):
         frame = pd.DataFrame({
             "Month": ["Jan'26", "Feb'26"],
             "Course": ["Example", "Example"],
+            "Name": ["Player A", "Player B"],
+            "Strokes": [90, 91],
+            "IPS": [30, 29],
         })
 
         with self.assertRaisesRegex(ValueError, "exactly one"):
             _validate_scores_csv(frame)
+
+    def test_scores_csv_requires_name_strokes_and_ips_columns(self):
+        frame = pd.DataFrame({
+            "Month": ["Jan'26"],
+            "Course": ["Example"],
+            "Name": ["Example Player"],
+        })
+
+        with self.assertRaisesRegex(ValueError, "Strokes"):
+            _validate_scores_csv(frame)
+
+    def test_scores_csv_rejects_missing_player_score(self):
+        frame = pd.DataFrame({
+            "Month": ["Jan'26"],
+            "Course": ["Example"],
+            "Name": ["Example Player"],
+            "Strokes": [""],
+            "IPS": [30],
+        })
+
+        with self.assertRaisesRegex(ValueError, "missing Strokes"):
+            _validate_scores_csv(frame)
+
+    def test_direct_round_players_validate_and_build_scores(self):
+        players, invalid = _build_direct_round_players([
+            {"Name": "Example Player", "Strokes": 90, "IPS": 30, "LIV": "Team A", "Handicap": 12},
+            {"Name": "", "Strokes": 88, "IPS": 32, "LIV": "", "Handicap": None},
+        ])
+
+        self.assertEqual(invalid, [])
+        self.assertEqual(players, [{
+            "name": "Example Player",
+            "strokes": 90,
+            "ips": 30,
+            "team": "Team A",
+            "handicap": 12,
+            "nett": 78,
+        }])
 
 
 if __name__ == "__main__":
