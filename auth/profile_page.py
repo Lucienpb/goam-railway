@@ -8,13 +8,13 @@ from backend.goam_calculator import GOAMCalculator
 from utils.json_utils import load_json
 
 
-def show_profile_page(email):
-    user = get_user(email)
+def show_profile_page(username):
+    user = get_user(username)
     if user is None:
         st.error("User not found.")
         return
-    player_name = get_player_name(email, user)
-    photo = get_photo(email)
+    player_name = get_player_name(username, user)
+    photo = get_photo(username)
     if photo and player_name:
         photo_column, title_column = st.columns([1, 6])
         with photo_column:
@@ -25,7 +25,7 @@ def show_profile_page(email):
         if photo:
             st.image(photo, width=80)
         st.title(f"👤 Profile of {player_name}" if player_name else "👤 My Profile")
-    st.write(f"Email: {email} | Role: {user.get('role', 'member')}")
+    st.write(f"Username: {user.get('username_display', username)} | Role: {user.get('role', 'member')}")
 
     st.subheader("📊 My GOAM Stats")
     if player_name:
@@ -77,7 +77,7 @@ def show_profile_page(email):
                 raise ValueError("Photo must be at most 5 MB.")
             with Image.open(io.BytesIO(image)) as parsed:
                 parsed.verify()
-            save_photo(email, image)
+            save_photo(username, image)
         except (UnidentifiedImageError, OSError, ValueError) as exc:
             st.error(f"Could not save photo: {exc}")
         else:
@@ -90,7 +90,7 @@ def show_profile_page(email):
         phone = st.text_input("Phone Number", value=user.get("phone", ""))
         save = st.form_submit_button("Save Profile")
     if save:
-        update_user(email, lambda record: record.update(name=name, phone=phone))
+        update_user(username, lambda record: record.update(name=name, phone=phone))
         st.success("Profile updated.")
         st.rerun()
 
@@ -105,7 +105,7 @@ def show_profile_page(email):
             st.error("Passwords do not match.")
         else:
             try:
-                change_password(email, current, new)
+                change_password(username, current, new)
             except ValueError as exc:
                 st.error(str(exc))
             else:

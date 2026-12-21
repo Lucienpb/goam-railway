@@ -30,30 +30,55 @@ tables and read back from PostgreSQL; original upload columns are retained with
 the records except credential-like fields. A scores CSV must contain `Month`
 and `Course` columns.
 
-New users can register with their name, email and password, and may provide an
+New users register with their name, a `Name.Surname` username and password, and may provide an
 optional HNA membership number. The number is stored as entered (including
 leading zeroes) and shown to administrators for review. Registrations are
 created as unverified member accounts and require administrator approval in
-User Management before sign-in. Email verification and password reset links are
-not configured; administrators can also create verified accounts and reset
+User Management before sign-in. Login is case-insensitive. If a username is
+already taken, a numeric suffix is added and displayed to the user. Account
+emails and email notifications are no longer used; administrators reset
 passwords in User Management.
 
-## Email notifications
+## Migrating existing accounts to usernames
 
-The app can send registration confirmations, new-registration alerts to
-verified administrators, and account-approval notices through Resend. Configure
-these Railway service variables:
+This is an offline, one-time migration. Stop the Railway application and any
+other writers first, take and verify a database backup, and keep the app stopped
+until the migration and deployment are complete. Existing passwords, photos,
+roles and approval status are preserved. Login-attempt history is cleared.
 
-- `RESEND_API_KEY`: an API key from Resend.
-- `EMAIL_FROM`: a sender such as `GOAM <noreply@mail.example.com>`.
-- `EMAIL_NOTIFICATIONS_ENABLED`: set to `true` to enable sending. It defaults
-  to disabled, so registration and approval emails are not sent until you
-  explicitly enable them.
+On a trusted machine, create a private JSON file outside the repository. Include
+**every** existing account exactly once, with its old email as key and the
+manually assigned unique username and full player name as values:
 
-Resend requires a domain you own to be added and verified before it can send to
-members. Add the domain in Resend and publish its requested DNS records with
-your domain provider. Never put the API key in source control or paste it into
-chat.
+```json
+{
+  "old-address@example.invalid": {
+    "username": "Example.Player",
+    "name": "Example Player"
+  }
+}
+```
+
+Use the existing account list from a trusted administrator or database client;
+do not post or commit the mapping. Assigned usernames must be unique ignoring
+case; numeric suffixes can be specified manually for duplicates. The name
+links the account to player statistics. Account email fields are removed;
+player datasets and backups are not modified.
+
+With `DATABASE_URL` set securely to the existing PostgreSQL database, run from
+this folder:
+
+```powershell
+.\.venv\Scripts\python migrate_usernames.py --mapping C:\private\goam-usernames.json
+```
+
+The migration validates the complete mapping and requires a verified admin
+before modifying anything. It runs in a single transaction. Deploy this app
+version after it succeeds; the old app cannot use the migrated schema and this
+version will not start against the old schema. Tell each user their assigned
+username securely and verify admin sign-in before reopening the app. Securely
+remove the mapping when no longer needed. Backups and the PostgreSQL storage
+system may still retain old email data.
 
 ## Deploy
 
@@ -99,12 +124,13 @@ private network, and keep it secret. In PowerShell, from this folder:
 py -3.11 -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements.txt
 $env:DATABASE_URL = '<Railway PostgreSQL public connection URL>'
-.\.venv\Scripts\python migrate.py --data-dir ..\data
+.\.venv\Scripts\python migrate.py --data-dir ..\data --mapping C:\private\goam-usernames.json
 ```
 
 Alternatively, execute the importer in a trusted Railway environment with
 access to both the source data and the private `DATABASE_URL`. Source data
-is deliberately not bundled with this version.
+is deliberately not bundled with this version. The mapping has the same
+format as above and must cover every account in `user.json`.
 
 ## Local development
 

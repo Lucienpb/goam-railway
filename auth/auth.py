@@ -1,22 +1,21 @@
-import logging
 import re
 from datetime import datetime, timezone
 
 import bcrypt
 from psycopg.types.json import Jsonb
 
-from auth.email import EmailDeliveryError, email_notifications_enabled, send_email
-from utils.storage import connect, read_document
-
-logger = logging.getLogger(__name__)
+from utils.storage import connect
 
 
-def normalize_email(email):
-    return email.strip().lower()
+def normalize_username(username):
+    return username.strip().lower()
 
 
-def valid_email(email):
-    return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email))
+def valid_username(username):
+    return len(username) <= 120 and bool(re.fullmatch(
+        r"[^\W\d_]+(?:[-'][^\W\d_]+)*\.[^\W\d_]+(?:[-'][^\W\d_]+)*[0-9]*",
+        username, re.UNICODE,
+    ))
 
 
 def validate_password(password):
@@ -24,83 +23,81 @@ def validate_password(password):
         raise ValueError("Password must be at least 8 characters and at most 72 UTF-8 bytes.")
 
 
-def _insert_user(email, user):
+def _insert_user(username, user):
+    username = username.strip()
+    if not valid_username(username):
+        raise ValueError("Username must use the format Name.Surname.")
+    base = re.sub(r"[0-9]+$", "", username)
+    suffix = username[len(base):]
+    number = int(suffix) if suffix else 1
+    candidate = username
     with connect() as conn:
-        result = conn.execute(
-            "INSERT INTO goam_users (email, data) VALUES (%s, %s) "
-            "ON CONFLICT DO NOTHING RETURNING email", (email, Jsonb(user))
-        ).fetchone()
-        if result is None:
-            raise ValueError("An account with this email already exists.")
+        while number <= 10000:
+            if len(candidate) > 120:
+                raise ValueError("Username is too long to add a unique suffix.")
+            user["username_display"] = candidate
+            result = conn.execute(
+                "INSERT INTO goam_users (username, data) VALUES (%s, %s) "
+                "ON CONFLICT DO NOTHING RETURNING username",
+                (normalize_username(candidate), Jsonb(user)),
+            ).fetchone()
+            if result is not None:
+                return candidate
+            number += 1
+            candidate = base + str(number)
+    raise ValueError("Could not allocate a unique username.")
 
 
-def _verified_admin_emails():
-    with connect() as conn:
-        rows = conn.execute(
-            "SELECT email FROM goam_users "
-            "WHERE data->>'role' = 'admin' AND data->>'verified' = 'true'"
-        ).fetchall()
-    return [row[0] for row in rows]
-
-
-def _send_notification(recipients, subject, body, notification_name):
-    try:
-        send_email(recipients, subject, body)
-    except EmailDeliveryError as exc:
-        logger.warning("Could not send %s email notification: %s", notification_name, exc)
-        return f"{notification_name} email could not be sent: {exc}"
-    return None
-
-
-def get_user(email):
+def get_user(username):
     with connect() as conn:
         row = conn.execute(
-            "SELECT data FROM goam_users WHERE email = %s",
-            (normalize_email(email),),
+            "SELECT data FROM goam_users WHERE username = %s",
+            (normalize_username(username),),
         ).fetchone()
     return row[0] if row else None
 
 
 def list_users():
     with connect() as conn:
-        return dict(conn.execute("SELECT email, data FROM goam_users ORDER BY email").fetchall())
+        return dict(conn.execute(
+            "SELECT username, data FROM goam_users ORDER BY username"
+        ).fetchall())
 
 
-def update_user(email, update):
-    email = normalize_email(email)
+def update_user(username, update):
+    username = normalize_username(username)
     with connect() as conn:
         row = conn.execute(
-            "SELECT data FROM goam_users WHERE email = %s FOR UPDATE", (email,)
+            "SELECT data FROM goam_users WHERE username = %s FOR UPDATE", (username,)
         ).fetchone()
         if row is None:
             raise ValueError("User not found")
         user = row[0]
         update(user)
         user["updated_at"] = datetime.now(timezone.utc).isoformat()
-        conn.execute("UPDATE goam_users SET data = %s WHERE email = %s", (Jsonb(user), email))
+        conn.execute("UPDATE goam_users SET data = %s WHERE username = %s", (Jsonb(user), username))
 
 
-def verify_user(email):
-    email = normalize_email(email)
+def verify_user(username):
+    username = normalize_username(username)
     with connect() as conn:
         row = conn.execute(
-            "SELECT data FROM goam_users WHERE email = %s FOR UPDATE", (email,)
+            "SELECT data FROM goam_users WHERE username = %s FOR UPDATE", (username,)
         ).fetchone()
         if row is None:
             raise ValueError("User not found.")
         user = row[0]
         hna_number = (user.get("hna_number") or "").strip()
         if hna_number:
-            # Serialize approvals for the same number so concurrent checks cannot both pass.
             conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 1))",
                 (hna_number,),
             )
             duplicate = conn.execute(
                 "SELECT 1 FROM goam_users "
-                "WHERE email <> %s AND data->>'verified' = 'true' "
+                "WHERE username <> %s AND data->>'verified' = 'true' "
                 "AND NULLIF(BTRIM(data->>'hna_number'), '') = %s LIMIT 1",
-                (email, hna_number),
+                (username, hna_number),
             ).fetchone()
             if duplicate:
                 raise ValueError(
@@ -109,42 +106,32 @@ def verify_user(email):
         user["verified"] = True
         user["updated_at"] = datetime.now(timezone.utc).isoformat()
         conn.execute(
-            "UPDATE goam_users SET data = %s WHERE email = %s", (Jsonb(user), email)
+            "UPDATE goam_users SET data = %s WHERE username = %s", (Jsonb(user), username)
         )
-    if not email_notifications_enabled():
-        return []
-    warning = _send_notification(
-        email,
-        "Your GOAM account has been approved",
-        f"Hello {user.get('name') or email},\n\n"
-        "An administrator has approved your GOAM account. You can now sign in.",
-        "Account approval",
-    )
-    return [warning] if warning else []
 
 
-def create_user(email, password, role):
-    email = normalize_email(email)
-    if not valid_email(email) or role not in ("admin", "member"):
-        raise ValueError("Provide a valid email and role.")
+def create_user(name, username, password, role):
+    name = name.strip()
+    if not name or len(name) > 120 or any(ord(char) < 32 for char in name):
+        raise ValueError("Enter a name between 1 and 120 characters.")
+    if role not in ("admin", "member"):
+        raise ValueError("Provide a valid role.")
     validate_password(password)
     user = {
+        "name": name,
         "password_hash": bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=12)).decode(),
         "role": role,
         "verified": True,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    _insert_user(email, user)
+    return _insert_user(username, user)
 
 
-def register_user(name, email, password, hna_number=""):
+def register_user(name, username, password, hna_number=""):
     name = name.strip()
-    email = normalize_email(email)
     hna_number = (hna_number or "").strip()
     if not name or len(name) > 120 or any(ord(char) < 32 for char in name):
         raise ValueError("Enter a name between 1 and 120 characters.")
-    if not valid_email(email):
-        raise ValueError("Enter a valid email address.")
     if len(hna_number) > 32 or any(ord(char) < 32 for char in hna_number):
         raise ValueError("Enter a valid HNA membership number of at most 32 characters.")
     validate_password(password)
@@ -156,43 +143,14 @@ def register_user(name, email, password, hna_number=""):
         "verified": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    notifications_enabled = email_notifications_enabled()
-    admin_emails = _verified_admin_emails() if notifications_enabled else []
-    _insert_user(email, user)
-    if not notifications_enabled:
-        return []
-    warnings = []
-    warning = _send_notification(
-        email,
-        "GOAM registration received",
-        f"Hello {name},\n\n"
-        "We received your GOAM registration. An administrator must approve your "
-        "account before you can sign in.",
-        "Registration confirmation",
-    )
-    if warning:
-        warnings.append(warning)
-    if admin_emails:
-        for admin_email in admin_emails:
-            warning = _send_notification(
-                admin_email,
-                "New GOAM registration",
-                f"A new GOAM registration is awaiting approval.\n\n"
-                f"Name: {name}\nEmail: {email}\n\n"
-                "Sign in to GOAM and review it in User Management.",
-                "New registration alert",
-            )
-            if warning:
-                warnings.append(warning)
-    else:
-        warnings.append("No verified admin account is available for registration alerts.")
-    return warnings
+    return _insert_user(username, user)
 
 
-def delete_user(email):
+def delete_user(username):
+    username = normalize_username(username)
     with connect() as conn:
-        conn.execute("DELETE FROM goam_users WHERE email = %s", (normalize_email(email),))
-        conn.execute("DELETE FROM goam_login_attempts WHERE email = %s", (normalize_email(email),))
+        conn.execute("DELETE FROM goam_users WHERE username = %s", (username,))
+        conn.execute("DELETE FROM goam_login_attempts WHERE username = %s", (username,))
 
 
 def verify_password(password, password_hash):
@@ -202,31 +160,33 @@ def verify_password(password, password_hash):
         return False
 
 
-def authenticate(email, password):
-    email = normalize_email(email)
+def authenticate(username, password):
+    username = normalize_username(username)
+    if not valid_username(username):
+        return None, "Invalid credentials or account not verified."
     with connect() as conn:
-        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (email,))
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (username,))
         attempt = conn.execute(
             "SELECT failed, last_fail > now() - interval '5 minutes' "
-            "FROM goam_login_attempts WHERE email = %s", (email,)
+            "FROM goam_login_attempts WHERE username = %s", (username,)
         ).fetchone()
         if attempt and attempt[0] >= 5 and attempt[1]:
             return None, "Too many failed attempts. Try again after five minutes."
-        row = conn.execute("SELECT data FROM goam_users WHERE email = %s", (email,)).fetchone()
+        row = conn.execute("SELECT data FROM goam_users WHERE username = %s", (username,)).fetchone()
         user = row[0] if row else None
         if not user or not user.get("verified") or not verify_password(password, user.get("password_hash", "")):
             conn.execute(
-                "INSERT INTO goam_login_attempts (email, failed, last_fail) VALUES (%s, 1, now()) "
-                "ON CONFLICT (email) DO UPDATE SET failed = CASE "
+                "INSERT INTO goam_login_attempts (username, failed, last_fail) VALUES (%s, 1, now()) "
+                "ON CONFLICT (username) DO UPDATE SET failed = CASE "
                 "WHEN goam_login_attempts.last_fail <= now() - interval '5 minutes' THEN 1 "
-                "ELSE goam_login_attempts.failed + 1 END, last_fail = now()", (email,)
+                "ELSE goam_login_attempts.failed + 1 END, last_fail = now()", (username,)
             )
             return None, "Invalid credentials or account not verified."
-        conn.execute("DELETE FROM goam_login_attempts WHERE email = %s", (email,))
+        conn.execute("DELETE FROM goam_login_attempts WHERE username = %s", (username,))
         return user, None
 
 
-def change_password(email, old_password, new_password):
+def change_password(username, old_password, new_password):
     validate_password(new_password)
 
     def change(user):
@@ -234,45 +194,32 @@ def change_password(email, old_password, new_password):
             raise ValueError("Current password is incorrect.")
         user["password_hash"] = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt(rounds=12)).decode()
 
-    update_user(email, change)
+    update_user(username, change)
 
 
-def reset_password(email, new_password):
+def reset_password(username, new_password):
     validate_password(new_password)
     hashed = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt(rounds=12)).decode()
-    update_user(email, lambda user: user.update(password_hash=hashed))
+    update_user(username, lambda user: user.update(password_hash=hashed))
 
 
-def get_player_name(email, user):
-    if user.get("name"):
-        return user["name"]
-    players, _ = read_document("data/players.json")
-    email = normalize_email(email)
-    for player in players or []:
-        if normalize_email(player.get("email", "")) == email:
-            return player.get("name")
-    prefix = email.split("@")[0]
-    for player in players or []:
-        name = player.get("name", "")
-        aliases = name.lower().split() + [
-            str(player.get(f"Nick{i}") or "").strip().lower() for i in range(1, 5)
-        ]
-        if any(alias and (prefix.startswith(alias) or alias.startswith(prefix)) for alias in aliases):
-            return name
-    return None
+def get_player_name(username, user):
+    return user.get("name")
 
 
-def get_photo(email):
+def get_photo(username):
     with connect() as conn:
-        row = conn.execute("SELECT photo FROM goam_users WHERE email = %s", (normalize_email(email),)).fetchone()
+        row = conn.execute(
+            "SELECT photo FROM goam_users WHERE username = %s", (normalize_username(username),)
+        ).fetchone()
     return bytes(row[0]) if row and row[0] is not None else None
 
 
-def save_photo(email, photo):
+def save_photo(username, photo):
     with connect() as conn:
         result = conn.execute(
-            "UPDATE goam_users SET photo = %s WHERE email = %s RETURNING email",
-            (photo, normalize_email(email)),
+            "UPDATE goam_users SET photo = %s WHERE username = %s RETURNING username",
+            (photo, normalize_username(username)),
         ).fetchone()
         if result is None:
             raise ValueError("User not found.")

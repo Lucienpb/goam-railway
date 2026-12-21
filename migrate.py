@@ -7,6 +7,8 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
+from auth.auth import normalize_username
+from migrate_usernames import load_mapping, migrated_user, validate_accounts
 from utils.relational_documents import RELATIONAL_DOCUMENTS, write_relational_document
 from utils.storage import connect, initialize
 
@@ -27,7 +29,7 @@ def parse_legacy_constant(value):
     raise ValueError(f"Unsupported JSON numeric constant: {value}")
 
 
-def load_import(data_dir):
+def load_import(data_dir, mapping):
     documents = {}
     for name, expected_type in {**DOCUMENTS, **OPTIONAL_DOCUMENTS}.items():
         path = data_dir / name
@@ -44,6 +46,7 @@ def load_import(data_dir):
         users = json.load(file, parse_constant=parse_legacy_constant)
     if not isinstance(users, dict) or not users:
         raise ValueError("user.json must contain at least one account.")
+    validate_accounts(mapping, list(users))
     normalized = {}
     for raw_email, record in users.items():
         email = raw_email.strip().lower()
@@ -56,8 +59,7 @@ def load_import(data_dir):
             raise ValueError(f"Account {email} is missing a valid bcrypt password_hash.")
         if record.get("role") not in ("admin", "member"):
             raise ValueError(f"Account {email} has an invalid role.")
-        clean = dict(record)
-        clean.pop("password", None)
+        clean = migrated_user(record, mapping[email])
         json.dumps(clean, allow_nan=False)
         photo_path = data_dir / "profile_photos" / f"{email}.jpg"
         photo = photo_path.read_bytes() if photo_path.exists() else None
@@ -67,8 +69,9 @@ def load_import(data_dir):
     return documents, normalized
 
 
-def migrate(data_dir):
-    documents, users = load_import(data_dir)
+def migrate(data_dir, mapping_path):
+    mapping = load_mapping(mapping_path)
+    documents, users = load_import(data_dir, mapping)
     initialize()
     with connect() as conn:
         conn.execute(
@@ -96,13 +99,14 @@ def migrate(data_dir):
                     (name, Jsonb(data)),
                 )
         for email, (user, photo) in users.items():
-            conn.execute("INSERT INTO goam_users (email, data, photo) VALUES (%s, %s, %s)",
-                         (email, Jsonb(user), photo))
+            conn.execute("INSERT INTO goam_users (username, data, photo) VALUES (%s, %s, %s)",
+                         (normalize_username(mapping[email]["username"]), Jsonb(user), photo))
     print(f"Imported {len(documents)} documents and {len(users)} accounts.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, required=True, help="Existing GOAM data directory")
+    parser.add_argument("--mapping", type=Path, required=True, help="Private JSON username mapping")
     args = parser.parse_args()
-    migrate(args.data_dir)
+    migrate(args.data_dir, args.mapping)

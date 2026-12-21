@@ -16,12 +16,14 @@ from auth.auth import get_user
 from auth.login_page import show_login_page
 from auth.profile_page import show_profile_page
 from utils.handicap_calculator import load_course_data, render_course_tee_selector, calculate_course_handicap
-from utils.storage import initialize
+from utils.storage import UsernameMigrationRequired, initialize
 
+
+LOGO_PATH = Path(__file__).parent / "assets" / "goam_logo.png"
 
 st.set_page_config(
     page_title="GOAM Admin" if st.session_state.get("authenticated") else "GOAM Login",
-    page_icon="⛳",
+    page_icon=str(LOGO_PATH),
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -53,10 +55,16 @@ def initialize_storage():
 
 try:
     initialize_storage()
+except UsernameMigrationRequired:
+    st.error("Accounts require the offline username migration before this app can start.")
+    st.stop()
 except Exception as exc:
     logging.error("PostgreSQL initialization failed (%s)", type(exc).__name__)
     st.error("Cannot initialize PostgreSQL. Check the application configuration and deployment logs.")
     st.stop()
+
+if st.session_state.get("authenticated") and not st.session_state.get("username"):
+    st.session_state.clear()
 
 if not st.session_state.get("authenticated"):
     show_login_page()
@@ -68,7 +76,7 @@ if last_activity is None or datetime.now() - last_activity > timedelta(hours=1):
     st.rerun()
 st.session_state.last_activity = datetime.now()
 
-user = get_user(st.session_state.email)
+user = get_user(st.session_state.username)
 if not user or not user.get("verified"):
     st.session_state.clear()
     st.warning("Your account is no longer available.")
@@ -76,7 +84,7 @@ if not user or not user.get("verified"):
 role = user.get("role", "member")
 st.session_state.role = role
 
-st.sidebar.image(str(Path(__file__).parent / "assets" / "goam_logo.png"), width="stretch")
+st.sidebar.image(str(LOGO_PATH), width="stretch")
 st.sidebar.markdown("---")
 if st.sidebar.button("👤 My Profile", key="page_profile"):
     st.session_state.page = "profile"
@@ -117,7 +125,7 @@ page = st.session_state.get("page", "profile")
 if page != "profile" and not any(page in items.values() for items in groups.values()):
     page = "profile"
 if page == "profile":
-    show_profile_page(st.session_state.email)
+    show_profile_page(st.session_state.username)
 elif page == "leaderboards":
     run_scores_app("leaderboards")
 elif page == "scorecards":
@@ -146,7 +154,7 @@ elif page == "handicap":
     else:
         st.info("Import course data in Data Manager.")
 elif page == "users":
-    show_admin_page(st.session_state.email)
+    show_admin_page(st.session_state.username)
 elif page == "course_manager":
     show_course_manager_page()
 elif page == "data":

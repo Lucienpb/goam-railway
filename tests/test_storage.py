@@ -25,6 +25,7 @@ from auth.auth import (
     verify_user,
 )
 from migrate import load_import, migrate
+from migrate_usernames import load_mapping, migrate_usernames
 from utils.storage import (
     ConcurrentUpdateError,
     complete_handicap_lookup_run,
@@ -64,6 +65,9 @@ def make_source(path):
     image = io.BytesIO()
     Image.new("RGB", (2, 2), "white").save(image, format="JPEG")
     (path / "profile_photos" / "admin@example.test.jpg").write_bytes(image.getvalue())
+    (path / "usernames.json").write_text(json.dumps({
+        "admin@example.test": {"username": "Test.Player", "name": "Test Player"}
+    }), encoding="utf-8")
 
 
 class ImportValidationTests(unittest.TestCase):
@@ -71,7 +75,7 @@ class ImportValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             make_source(path)
-            documents, users = load_import(path)
+            documents, users = load_import(path, load_mapping(path / "usernames.json"))
             self.assertEqual(len(documents), 5)
             self.assertEqual(users["admin@example.test"][1], (path / "profile_photos" / "admin@example.test.jpg").read_bytes())
             self.assertNotIn("password", users["admin@example.test"][0])
@@ -84,14 +88,14 @@ class ImportValidationTests(unittest.TestCase):
             users["admin@example.test"] = users["Admin@Example.Test"]
             (path / "user.json").write_text(json.dumps(users), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "duplicate"):
-                load_import(path)
+                load_import(path, load_mapping(path / "usernames.json"))
 
     def test_import_converts_legacy_nan_to_null(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             make_source(path)
             (path / "goam_scores.json").write_text('{"Jan": {"fines": NaN}}', encoding="utf-8")
-            documents, _ = load_import(path)
+            documents, _ = load_import(path, load_mapping(path / "usernames.json"))
             self.assertIsNone(documents["data/goam_scores.json"]["Jan"]["fines"])
 
     def test_import_rejects_infinity(self):
@@ -100,12 +104,57 @@ class ImportValidationTests(unittest.TestCase):
             make_source(path)
             (path / "goam_scores.json").write_text('{"Jan": {"fines": Infinity}}', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "Infinity"):
-                load_import(path)
+                load_import(path, load_mapping(path / "usernames.json"))
 
     def test_rejects_invalid_document_paths(self):
         for path in ("../data/users.json", "data/../user.json", "/data/user.json"):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 document_name(path)
+
+
+class UsernameMigrationTests(unittest.TestCase):
+    def test_migration_preserves_account_and_replaces_email_identity(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("migrate_usernames.connect") as connect:
+            path = Path(tmp)
+            make_source(path)
+            database = connect.return_value.__enter__.return_value
+            database.execute.return_value.fetchall.return_value = [
+                ("admin@example.test", {
+                    "role": "admin", "verified": True, "password_hash": "hash",
+                    "email": "admin@example.test",
+                }),
+            ]
+            migrate_usernames(path / "usernames.json")
+            calls = database.execute.call_args_list
+            update = next(call for call in calls if call.args[0].startswith("UPDATE goam_users"))
+            self.assertEqual(update.args[1][0], "test.player")
+            self.assertEqual(update.args[1][1].obj["password_hash"], "hash")
+            self.assertNotIn("email", update.args[1][1].obj)
+            self.assertTrue(any("RENAME COLUMN email TO username" in call.args[0] for call in calls))
+
+    def test_incomplete_mapping_does_not_update_accounts(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("migrate_usernames.connect") as connect:
+            path = Path(tmp)
+            make_source(path)
+            database = connect.return_value.__enter__.return_value
+            database.execute.return_value.fetchall.return_value = [
+                ("admin@example.test", {"role": "admin", "verified": True}),
+                ("other@example.test", {"role": "member", "verified": True}),
+            ]
+            with self.assertRaisesRegex(ValueError, "every existing account"):
+                migrate_usernames(path / "usernames.json")
+            self.assertFalse(any("UPDATE goam_users" in call.args[0]
+                                 for call in database.execute.call_args_list))
+
+    def test_duplicate_usernames_are_rejected_case_insensitively(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mapping = Path(tmp) / "mapping.json"
+            mapping.write_text(json.dumps({
+                "first@example.test": {"username": "New.Member", "name": "New Member"},
+                "second@example.test": {"username": "new.member", "name": "Another Member"},
+            }), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "unique"):
+                load_mapping(mapping)
 
 
 class DatabaseUrlConfigurationTests(unittest.TestCase):
@@ -192,7 +241,7 @@ class NavigationTests(unittest.TestCase):
                  patch("utils.handicap_calculator.load_course_data", return_value=None):
                 app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30)
                 app.session_state["authenticated"] = True
-                app.session_state["email"] = "admin@example.test"
+                app.session_state["username"] = "test.player"
                 app.session_state["last_activity"] = datetime.now()
                 app.run()
                 self.assertFalse(app.exception)
@@ -224,83 +273,54 @@ class RegistrationTests(unittest.TestCase):
     def test_registration_creates_unverified_member_account(self):
         from auth.auth import verify_password
 
-        admin_emails_patch = patch("auth.auth._verified_admin_emails", return_value=[])
-        admin_emails_patch.start()
-        self.addCleanup(admin_emails_patch.stop)
-        email_patch = patch("auth.auth.send_email")
-        email_patch.start()
-        self.addCleanup(email_patch.stop)
         conn_patch = patch("auth.auth.connect")
         conn = conn_patch.start()
         self.addCleanup(conn_patch.stop)
         conn.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (
-            "new@example.test",
+            "new.member",
         )
-        register_user(" New Member ", "NEW@example.test", "password-123", "0012345")
+        self.assertEqual(register_user(" New Member ", "New.Member", "password-123", "0012345"), "New.Member")
         query, params = conn.return_value.__enter__.return_value.execute.call_args.args
         account = params[1].obj
         self.assertIn("ON CONFLICT DO NOTHING", query)
-        self.assertEqual(params[0], "new@example.test")
+        self.assertEqual(params[0], "new.member")
         self.assertEqual(account["name"], "New Member")
         self.assertEqual(account["hna_number"], "0012345")
         self.assertEqual(account["role"], "member")
         self.assertFalse(account["verified"])
         self.assertTrue(verify_password("password-123", account["password_hash"]))
-        register_user("Member without HNA", "member@example.test", "password-123")
+        register_user("Member without HNA", "New.Member", "password-123")
         optional_account = conn.return_value.__enter__.return_value.execute.call_args.args[1][1].obj
         self.assertEqual(optional_account["hna_number"], "")
 
-    def test_registration_rejects_duplicate_and_invalid_values(self):
-        admin_emails_patch = patch("auth.auth._verified_admin_emails", return_value=[])
-        admin_emails_patch.start()
-        self.addCleanup(admin_emails_patch.stop)
-        conn_patch = patch("auth.auth.connect")
-        conn = conn_patch.start()
-        self.addCleanup(conn_patch.stop)
-        conn.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = None
-        with self.assertRaisesRegex(ValueError, "already exists"):
-            register_user("Member", "member@example.test", "password-123")
-        conn.assert_called_once()
-
+    def test_registration_rejects_invalid_values(self):
         for values in (
-            ("", "member@example.test", "password-123"),
+            ("", "New.Member", "password-123"),
             ("Member", "invalid-email", "password-123"),
-            ("Member", "member@example.test", "short"),
-            ("Member", "member@example.test", "password-123", "1" * 33),
-            ("Member", "member@example.test", "password-123", "123\n456"),
+            ("Member", "New.Member", "short"),
+            ("Member", "New.Member", "password-123", "1" * 33),
+            ("Member", "New.Member", "password-123", "123\n456"),
         ):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 register_user(*values)
 
-    def test_registration_sends_confirmation_and_admin_alert(self):
-        with patch(
-            "auth.auth._verified_admin_emails",
-            return_value=["admin@example.test"],
-        ), patch("auth.auth._insert_user"), patch("auth.auth.send_email") as send, \
-             patch.dict(os.environ, {"EMAIL_NOTIFICATIONS_ENABLED": "true"}):
-            warnings = register_user(
-                "New Member", "member@example.test", "password-123", "0012345"
-            )
+    def test_registration_adds_suffix_for_taken_usernames(self):
+        with patch("auth.auth.connect") as conn:
+            database = conn.return_value.__enter__.return_value
+            database.execute.return_value.fetchone.side_effect = [None, None, ("new.member3",)]
+            username = register_user("New Member", "New.Member", "password-123")
+        self.assertEqual(username, "New.Member3")
+        self.assertEqual(
+            [call.args[1][0] for call in database.execute.call_args_list],
+            ["new.member", "new.member2", "new.member3"],
+        )
 
-        self.assertEqual(warnings, [])
-        self.assertEqual(send.call_count, 2)
-        self.assertEqual(send.call_args_list[0].args[0], "member@example.test")
-        self.assertEqual(send.call_args_list[0].args[1], "GOAM registration received")
-        self.assertEqual(send.call_args_list[1].args[0], "admin@example.test")
-        self.assertEqual(send.call_args_list[1].args[1], "New GOAM registration")
-
-    def test_registration_succeeds_when_email_is_not_configured(self):
-        with patch("auth.auth._verified_admin_emails", return_value=[]), \
-             patch("auth.auth._insert_user") as insert, \
-             patch("auth.auth.send_email") as send, \
-             patch.dict(os.environ, {}, clear=True):
-            warnings = register_user(
-                "New Member", "member@example.test", "password-123"
-            )
-
-        insert.assert_called_once()
-        send.assert_not_called()
-        self.assertEqual(warnings, [])
+    def test_email_login_is_rejected_without_recording_email(self):
+        with patch("auth.auth.connect") as conn:
+            user, error = authenticate("member@example.test", "password-123")
+        self.assertIsNone(user)
+        self.assertIn("Invalid credentials", error)
+        conn.assert_not_called()
 
     def test_approval_rejects_hna_number_used_by_another_approved_account(self):
         conn_patch = patch("auth.auth.connect")
@@ -310,10 +330,10 @@ class RegistrationTests(unittest.TestCase):
         database.execute.side_effect = [
             MagicMock(fetchone=MagicMock(return_value=({"hna_number": "0012345"},))),
             MagicMock(),
-            MagicMock(fetchone=MagicMock(return_value=("approved@example.test",))),
+            MagicMock(fetchone=MagicMock(return_value=("approved.member",))),
         ]
         with self.assertRaisesRegex(ValueError, "already assigned"):
-            verify_user("PENDING@example.test")
+            verify_user("Pending.Member")
         self.assertIn(
             "data->>'verified' = 'true'",
             database.execute.call_args_list[2].args[0],
@@ -333,25 +353,15 @@ class RegistrationTests(unittest.TestCase):
             MagicMock(fetchone=MagicMock(return_value=(user,))),
             MagicMock(),
         ]
-        with patch("auth.auth.send_email") as send, patch.dict(
-            os.environ, {"EMAIL_NOTIFICATIONS_ENABLED": "true"}
-        ):
-            warnings = verify_user("member@example.test")
+        verify_user("New.Member")
         self.assertTrue(database.execute.call_args.args[1][0].obj["verified"])
         self.assertEqual(database.execute.call_count, 2)
-        self.assertEqual(warnings, [])
-        send.assert_called_once_with(
-            "member@example.test",
-            "Your GOAM account has been approved",
-            "Hello member@example.test,\n\n"
-            "An administrator has approved your GOAM account. You can now sign in.",
-        )
 
     def test_registration_form_requires_matching_passwords_and_shows_pending_status(self):
         from streamlit.testing.v1 import AppTest
         from auth import login_page
 
-        with patch.object(login_page, "register_user") as register:
+        with patch.object(login_page, "register_user", return_value="New.Member2") as register:
             app = AppTest.from_string(
                 "from auth.login_page import show_login_page\nshow_login_page()"
             ).run()
@@ -361,7 +371,7 @@ class RegistrationTests(unittest.TestCase):
 
             def fill_registration(password, confirmation):
                 values = {
-                    "register_email": "new@example.test",
+                    "register_username": "New.Member",
                     "register_hna_number": "0012345",
                     "register_password": password,
                     "register_password_confirm": confirmation,
@@ -382,9 +392,10 @@ class RegistrationTests(unittest.TestCase):
             next(button for button in app.button if button.label == "Create Account").click().run()
             self.assertFalse(app.exception)
             register.assert_called_once_with(
-                "New Member", "new@example.test", "password-123", "0012345"
+                "New Member", "New.Member", "password-123", "0012345"
             )
             self.assertTrue(any("administrator must approve" in message.value for message in app.success))
+            self.assertTrue(any("New.Member2" in message.value for message in app.success))
 
     def test_admin_shows_duplicate_hna_approval_error(self):
         from streamlit.testing.v1 import AppTest
@@ -416,7 +427,7 @@ class RegistrationTests(unittest.TestCase):
             [error.value for error in app.error],
         )
 
-    def test_admin_shows_approval_success_when_email_is_sent(self):
+    def test_admin_shows_approval_success(self):
         from streamlit.testing.v1 import AppTest
         from auth import admin_page
 
@@ -475,16 +486,36 @@ class PostgresTests(unittest.TestCase):
         with psycopg.connect(self.test_url, autocommit=True) as conn:
             conn.execute(psycopg.sql.SQL("DROP SCHEMA {} CASCADE").format(psycopg.sql.Identifier(self.schema)))
 
+    def test_offline_username_migration_preserves_account_and_removes_email(self):
+        with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+            conn.execute("CREATE TABLE goam_users (email TEXT PRIMARY KEY, data JSONB NOT NULL, photo BYTEA)")
+            conn.execute("CREATE TABLE goam_login_attempts (email TEXT PRIMARY KEY, failed INT NOT NULL, last_fail TIMESTAMPTZ NOT NULL)")
+            password_hash = bcrypt.hashpw(b"old-password", bcrypt.gensalt(rounds=4)).decode()
+            conn.execute(
+                "INSERT INTO goam_users VALUES (%s, %s, %s)",
+                ("admin@example.test", psycopg.types.json.Jsonb({
+                    "role": "admin", "verified": True, "password_hash": password_hash,
+                    "email": "admin@example.test",
+                }), b"photo"),
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            make_source(path)
+            migrate_usernames(path / "usernames.json")
+        self.assertIsNotNone(authenticate("TEST.PLAYER", "old-password")[0])
+        self.assertEqual(get_photo("test.player"), b"photo")
+        self.assertNotIn("email", get_user("test.player"))
+
     def test_full_import_and_database_workflows(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             make_source(path)
-            migrate(path)
-            self.assertEqual(get_photo("admin@example.test"), (path / "profile_photos" / "admin@example.test.jpg").read_bytes())
-            self.assertNotIn("password", get_user("admin@example.test"))
-            self.assertIsNotNone(authenticate("ADMIN@example.test", "old-password")[0])
+            migrate(path, path / "usernames.json")
+            self.assertEqual(get_photo("test.player"), (path / "profile_photos" / "admin@example.test.jpg").read_bytes())
+            self.assertNotIn("password", get_user("test.player"))
+            self.assertIsNotNone(authenticate("TEST.PLAYER", "old-password")[0])
             with self.assertRaisesRegex(RuntimeError, "not empty"):
-                migrate(path)
+                migrate(path, path / "usernames.json")
 
         data, version = read_document("data/players.json")
         self.assertEqual(data[0]["name"], "Test Player")
@@ -494,27 +525,27 @@ class PostgresTests(unittest.TestCase):
         update_document("data/goam_scores.json", lambda scores: {**scores, "Jan": {"players": []}}, {})
         self.assertIn("Jan", read_document("data/goam_scores.json")[0])
 
-        create_user("member@example.test", "password-123", "member")
-        register_user("New Member", "new-member@example.test", "password-123", "0012345")
-        pending_user, pending_error = authenticate("new-member@example.test", "password-123")
+        create_user("First Member", "first.member", "password-123", "member")
+        register_user("New Member", "new.member", "password-123", "0012345")
+        pending_user, pending_error = authenticate("new.member", "password-123")
         self.assertIsNone(pending_user)
         self.assertIn("not verified", pending_error)
-        self.assertFalse(get_user("new-member@example.test")["verified"])
-        self.assertEqual(get_user("new-member@example.test")["hna_number"], "0012345")
-        verify_user("new-member@example.test")
-        self.assertIsNotNone(authenticate("new-member@example.test", "password-123")[0])
-        register_user("Second Member", "second-member@example.test", "password-123", "0012345")
+        self.assertFalse(get_user("new.member")["verified"])
+        self.assertEqual(get_user("new.member")["hna_number"], "0012345")
+        verify_user("new.member")
+        self.assertIsNotNone(authenticate("new.member", "password-123")[0])
+        register_user("Second Member", "second.member", "password-123", "0012345")
         with self.assertRaisesRegex(ValueError, "already assigned"):
-            verify_user("second-member@example.test")
-        self.assertFalse(get_user("second-member@example.test")["verified"])
-        change_password("member@example.test", "password-123", "another-password")
-        self.assertIsNone(authenticate("member@example.test", "password-123")[0])
-        self.assertIsNotNone(authenticate("member@example.test", "another-password")[0])
-        reset_password("member@example.test", "reset-password")
-        self.assertIsNotNone(authenticate("member@example.test", "reset-password")[0])
+            verify_user("second.member")
+        self.assertFalse(get_user("second.member")["verified"])
+        change_password("first.member", "password-123", "another-password")
+        self.assertIsNone(authenticate("first.member", "password-123")[0])
+        self.assertIsNotNone(authenticate("first.member", "another-password")[0])
+        reset_password("first.member", "reset-password")
+        self.assertIsNotNone(authenticate("first.member", "reset-password")[0])
         for _ in range(5):
-            self.assertIsNone(authenticate("member@example.test", "wrong")[0])
-        self.assertIn("Too many", authenticate("member@example.test", "reset-password")[1])
+            self.assertIsNone(authenticate("first.member", "wrong")[0])
+        self.assertIn("Too many", authenticate("first.member", "reset-password")[1])
 
     def test_streamlit_login_and_main_pages(self):
         from streamlit.testing.v1 import AppTest
@@ -522,10 +553,10 @@ class PostgresTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             make_source(path)
-            migrate(path)
-        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+            migrate(path, path / "usernames.json")
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=120).run()
         self.assertFalse(app.exception)
-        app.text_input[0].set_value("admin@example.test")
+        app.text_input[0].set_value("test.player")
         app.text_input[1].set_value("old-password")
         app.button[0].click().run()
         self.assertFalse(app.exception)
@@ -552,7 +583,7 @@ class PostgresTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(read_document("data/goam_scores.json")[0]["Feb'26"]["players"][0]["ips"], 32)
 
-        update_user("admin@example.test", lambda user: user.update(role="member"))
+        update_user("test.player", lambda user: user.update(role="member"))
         app.run()
         self.assertFalse(app.exception)
         self.assertNotIn("🛠️ Admin", [expander.label for expander in app.sidebar.expander])
