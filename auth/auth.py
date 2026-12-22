@@ -16,8 +16,8 @@ def normalize_username(username):
 
 def valid_username(username):
     return len(username) <= 120 and bool(re.fullmatch(
-        r"[^\W\d_]+(?:[-'][^\W\d_]+)*\.[^\W\d_]+(?:[-'][^\W\d_]+)*[0-9]*",
-        username, re.UNICODE,
+        r"[^\W\d_]+(?:[-'][^\W\d_]+)*(?:\.[^\W\d_]+(?:[-'][^\W\d_]+)*)+[0-9]*",
+        username.replace("i\u0307", "i"), re.UNICODE,
     ))
 
 
@@ -28,7 +28,7 @@ def validate_password(password):
 
 def _insert_user(username, user):
     username = username.strip()
-    if not valid_username(username):
+    if not valid_username(username) or not valid_username(normalize_username(username)):
         raise ValueError("Username must use the format Name.Surname.")
     base = re.sub(r"[0-9]+$", "", username)
     suffix = username[len(base):]
@@ -36,7 +36,7 @@ def _insert_user(username, user):
     candidate = username
     with connect() as conn:
         while number <= 10000:
-            if len(candidate) > 120:
+            if len(candidate) > 120 or len(normalize_username(candidate)) > 120:
                 raise ValueError("Username is too long to add a unique suffix.")
             user["username_display"] = candidate
             result = conn.execute(
@@ -133,11 +133,16 @@ def create_user(name, username, password, role):
     return _insert_user(username, user)
 
 
-def register_user(name, username, password, hna_number=""):
-    name = name.strip()
+def register_user(name, password, hna_number=""):
     hna_number = (hna_number or "").strip()
-    if not name or len(name) > 120 or any(ord(char) < 32 for char in name):
-        raise ValueError("Enter a name between 1 and 120 characters.")
+    parts = name.split(" ")
+    if (len(name) > 120 or len(parts) < 2 or any(
+        not all(segment.isalpha() for segment in part.split("-")) for part in parts
+    )):
+        raise ValueError(
+            "Enter at least a name and surname using letters and hyphens, "
+            "with one space between names."
+        )
     if len(hna_number) > 32 or any(ord(char) < 32 for char in hna_number):
         raise ValueError("Enter a valid HNA membership number of at most 32 characters.")
     validate_password(password)
@@ -149,7 +154,7 @@ def register_user(name, username, password, hna_number=""):
         "verified": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    return _insert_user(username, user)
+    return _insert_user(name.replace(" ", "."), user)
 
 
 def delete_user(username):

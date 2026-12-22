@@ -298,7 +298,7 @@ class RegistrationTests(unittest.TestCase):
         conn.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (
             "new.member",
         )
-        self.assertEqual(register_user(" New Member ", "New.Member", "password-123", "0012345"), "New.Member")
+        self.assertEqual(register_user("New Member", "password-123", "0012345"), "New.Member")
         query, params = conn.return_value.__enter__.return_value.execute.call_args.args
         account = params[1].obj
         self.assertIn("ON CONFLICT DO NOTHING", query)
@@ -308,17 +308,26 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(account["role"], "member")
         self.assertFalse(account["verified"])
         self.assertTrue(verify_password("password-123", account["password_hash"]))
-        register_user("Member without HNA", "New.Member", "password-123")
+        register_user("Member Without Hna", "password-123")
         optional_account = conn.return_value.__enter__.return_value.execute.call_args.args[1][1].obj
         self.assertEqual(optional_account["hna_number"], "")
 
     def test_registration_rejects_invalid_values(self):
         for values in (
-            ("", "New.Member", "password-123"),
-            ("Member", "invalid-email", "password-123"),
-            ("Member", "New.Member", "short"),
-            ("Member", "New.Member", "password-123", "1" * 33),
-            ("Member", "New.Member", "password-123", "123\n456"),
+            ("", "password-123"),
+            ("Member", "password-123"),
+            (" New Member", "password-123"),
+            ("New Member ", "password-123"),
+            ("New  Member", "password-123"),
+            ("New\tMember", "password-123"),
+            ("New1 Member", "password-123"),
+            ("New O'Brien", "password-123"),
+            ("New -Member", "password-123"),
+            ("New Member-", "password-123"),
+            ("New A--Member", "password-123"),
+            ("New Member", "short"),
+            ("New Member", "password-123", "1" * 33),
+            ("New Member", "password-123", "123\n456"),
         ):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 register_user(*values)
@@ -327,12 +336,22 @@ class RegistrationTests(unittest.TestCase):
         with patch("auth.auth.connect") as conn:
             database = conn.return_value.__enter__.return_value
             database.execute.return_value.fetchone.side_effect = [None, None, ("new.member3",)]
-            username = register_user("New Member", "New.Member", "password-123")
+            username = register_user("New Member", "password-123")
         self.assertEqual(username, "New.Member3")
         self.assertEqual(
             [call.args[1][0] for call in database.execute.call_args_list],
             ["new.member", "new.member2", "new.member3"],
         )
+
+    def test_registration_generates_username_from_all_names(self):
+        with patch("auth.auth.connect") as conn:
+            database = conn.return_value.__enter__.return_value
+            database.execute.return_value.fetchone.return_value = ("anne-marie.élise.smith-jones",)
+            username = register_user("Anne-Marie Élise Smith-Jones", "password-123")
+            self.assertEqual(username, "Anne-Marie.Élise.Smith-Jones")
+            self.assertEqual(
+                database.execute.call_args.args[1][0], "anne-marie.élise.smith-jones"
+            )
 
     def test_email_login_is_rejected_without_recording_email(self):
         with patch("auth.auth.connect") as conn:
@@ -387,10 +406,10 @@ class RegistrationTests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertEqual([title.value for title in app.title], ["GOAM Login"])
             self.assertIn("register_hna_number", [widget.key for widget in app.text_input])
+            self.assertNotIn("register_username", [widget.key for widget in app.text_input])
 
             def fill_registration(password, confirmation):
                 values = {
-                    "register_username": "New.Member",
                     "register_hna_number": "0012345",
                     "register_password": password,
                     "register_password_confirm": confirmation,
@@ -411,7 +430,7 @@ class RegistrationTests(unittest.TestCase):
             next(button for button in app.button if button.label == "Create Account").click().run()
             self.assertFalse(app.exception)
             register.assert_called_once_with(
-                "New Member", "New.Member", "password-123", "0012345"
+                "New Member", "password-123", "0012345"
             )
             self.assertTrue(any("administrator must approve" in message.value for message in app.success))
             self.assertTrue(any("New.Member2" in message.value for message in app.success))
@@ -615,9 +634,18 @@ class PostgresTests(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
 
         initialize()
-        create_user("Test Member", "Test.Member", "old-password", "member")
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
-        app.text_input[0].set_value("Test.Member")
+        next(input_ for input_ in app.text_input if input_.label == "Full Name").set_value(
+            "Anne-Marie \u0130pek Member"
+        )
+        app.text_input(key="register_password").set_value("old-password")
+        app.text_input(key="register_password_confirm").set_value("old-password")
+        next(button for button in app.button if button.label == "Create Account").click().run()
+        username = "Anne-Marie.\u0130pek.Member"
+        self.assertFalse(app.exception)
+        self.assertTrue(any(username in entry.value for entry in app.success))
+        verify_user(username)
+        app.text_input[0].set_value(username)
         app.text_input[1].set_value("old-password")
         next(button for button in app.button if button.label == "Login").click().run()
         self.assertFalse(app.exception)
@@ -627,14 +655,14 @@ class PostgresTests(unittest.TestCase):
         self.assertFalse(app.exception)
         code = app.code[0].value
         next(button for button in app.sidebar.button if button.label == "🚪 Logout").click().run()
-        app.text_input(key="recovery_username").set_value("Test.Member")
+        app.text_input(key="recovery_username").set_value(username)
         next(input_ for input_ in app.text_input if input_.label == "Recovery code").set_value(code)
         app.text_input(key="recovery_password").set_value("new-password")
         app.text_input(key="recovery_confirm").set_value("new-password")
         next(button for button in app.button if button.label == "Reset Password").click().run()
         self.assertFalse(app.exception)
         self.assertTrue(any("Password reset" in message.value for message in app.success))
-        app.text_input[0].set_value("Test.Member")
+        app.text_input[0].set_value(username)
         app.text_input[1].set_value("new-password")
         next(button for button in app.button if button.label == "Login").click().run()
         self.assertFalse(app.exception)
@@ -680,7 +708,7 @@ class PostgresTests(unittest.TestCase):
         self.assertIn("Jan", read_document("data/goam_scores.json")[0])
 
         create_user("First Member", "first.member", "password-123", "member")
-        register_user("New Member", "new.member", "password-123", "0012345")
+        register_user("New Member", "password-123", "0012345")
         pending_user, pending_error = authenticate("new.member", "password-123")
         self.assertIsNone(pending_user)
         self.assertIn("not verified", pending_error)
@@ -688,7 +716,7 @@ class PostgresTests(unittest.TestCase):
         self.assertEqual(get_user("new.member")["hna_number"], "0012345")
         verify_user("new.member")
         self.assertIsNotNone(authenticate("new.member", "password-123")[0])
-        register_user("Second Member", "second.member", "password-123", "0012345")
+        register_user("Second Member", "password-123", "0012345")
         with self.assertRaisesRegex(ValueError, "already assigned"):
             verify_user("second.member")
         self.assertFalse(get_user("second.member")["verified"])

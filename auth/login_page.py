@@ -41,9 +41,10 @@ def show_login_page():
     with register_tab:
         st.info("New accounts need administrator approval before you can sign in.")
         with st.form("register", clear_on_submit=True):
-            name = st.text_input("Full Name")
-            register_username = st.text_input(
-                "Username (Name.Surname)", key="register_username", max_chars=120
+            name = st.text_input(
+                "Full Name", max_chars=120,
+                help="Use letters and hyphens, with one space between names and surname. "
+                     "Your username is created from all names.",
             )
             hna_number = st.text_input(
                 "HNA Membership Number (optional)",
@@ -61,9 +62,7 @@ def show_login_page():
                 st.error("Passwords do not match.")
             else:
                 try:
-                    assigned_username = register_user(
-                        name, register_username, new_password, hna_number
-                    )
+                    assigned_username = register_user(name, new_password, hna_number)
                 except ValueError as exc:
                     st.error(str(exc))
                 else:

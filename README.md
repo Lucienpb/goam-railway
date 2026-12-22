@@ -30,8 +30,11 @@ tables and read back from PostgreSQL; original upload columns are retained with
 the records except credential-like fields. A scores CSV must contain `Month`
 and `Course` columns.
 
-New users register with their name, a `Name.Surname` username and password, and may provide an
-optional HNA membership number. The number is stored as entered (including
+New users register with their full name and password, and may provide an
+optional HNA membership number. The full name must contain at least two names,
+using letters and hyphens with a single space between names. A username is
+created from all names, for example `Mary Anne Smith` becomes `Mary.Anne.Smith`.
+The number is stored as entered (including
 leading zeroes) and shown to administrators for review. Registrations are
 created as unverified member accounts and require administrator approval in
 User Management before sign-in. Login is case-insensitive. If a username is
