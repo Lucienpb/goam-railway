@@ -1,4 +1,6 @@
 streamlit==1.57.0
+# Streamlit 1.57 media responses require a compatible Starlette version.
+starlette==0.52.1
 pydeck>=0.8.0b4,<1
 pandas==2.2.3
 numpy==1.26.4
