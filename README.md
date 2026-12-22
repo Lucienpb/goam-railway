@@ -36,8 +36,14 @@ leading zeroes) and shown to administrators for review. Registrations are
 created as unverified member accounts and require administrator approval in
 User Management before sign-in. Login is case-insensitive. If a username is
 already taken, a numeric suffix is added and displayed to the user. Account
-emails and email notifications are no longer used; administrators reset
-passwords in User Management.
+emails and email notifications are no longer used. Approved members can create
+a one-time recovery code in My Profile after signing in and verifying their
+current password. They must save it securely: it is shown only once and can
+reset their password from the login screen. After use, they should create a new
+code. Creating a code replaces the previous one; changing a password also
+invalidates any saved code. Members without a saved code
+and administrators must contact an administrator for a password reset in User
+Management. Recovery codes cannot be used for admin accounts.
 
 ## Migrating existing accounts to usernames
 

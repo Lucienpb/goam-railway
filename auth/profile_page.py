@@ -3,7 +3,9 @@ import io
 import streamlit as st
 from PIL import Image, UnidentifiedImageError
 
-from auth.auth import change_password, get_photo, get_player_name, get_user, save_photo, update_user
+from auth.auth import (
+    change_password, create_recovery_code, get_photo, get_player_name, get_user, save_photo, update_user,
+)
 from backend.goam_calculator import GOAMCalculator
 from utils.json_utils import load_json
 
@@ -109,4 +111,24 @@ def show_profile_page(username):
             except ValueError as exc:
                 st.error(str(exc))
             else:
-                st.success("Password changed.")
+                st.success("Password changed. Create a new recovery code if you need one.")
+
+    if user.get("role") == "member" and user.get("verified"):
+        st.subheader("Password Recovery")
+        st.info(
+            "Save a recovery code in a safe place. It can be used once to reset your "
+            "password. Creating a new code replaces any previous code."
+        )
+        with st.form("create_recovery_code", clear_on_submit=True):
+            recovery_password = st.text_input(
+                "Current password for recovery code", type="password"
+            )
+            create_code = st.form_submit_button("Create recovery code")
+        if create_code:
+            try:
+                code = create_recovery_code(username, recovery_password)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.warning("Copy this code now; it will not be shown again.")
+                st.code(code)

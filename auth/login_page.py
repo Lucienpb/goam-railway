@@ -3,7 +3,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from auth.auth import authenticate, get_player_name, normalize_username, register_user
+from auth.auth import authenticate, get_player_name, normalize_username, recover_password, register_user
 
 
 def show_login_page():
@@ -13,7 +13,7 @@ def show_login_page():
         '<style>[data-testid="stForm"] { max-width: 80ch; }</style>',
         unsafe_allow_html=True,
     )
-    login_tab, register_tab = st.tabs(["Login", "Register"])
+    login_tab, register_tab, recovery_tab = st.tabs(["Login", "Register", "Forgot Password"])
     with login_tab:
         with st.form("login", clear_on_submit=True):
             username = st.text_input("Username", max_chars=120)
@@ -32,6 +32,7 @@ def show_login_page():
                         authenticated=True,
                         username=username,
                         role=user["role"],
+                        credential_version=user.get("credential_version"),
                         player_name=get_player_name(username, user),
                         last_activity=datetime.now(),
                         page="profile",
@@ -70,3 +71,28 @@ def show_login_page():
                         f"Registration received. Your username is {assigned_username}. "
                         "An administrator must approve your account before you can sign in."
                     )
+    with recovery_tab:
+        st.info(
+            "Members can reset their password using a recovery code saved from My Profile. "
+            "If you don't have a code, or you are an administrator, contact an administrator."
+        )
+        with st.form("recover_password", clear_on_submit=True):
+            recovery_username = st.text_input("Username", key="recovery_username", max_chars=120)
+            recovery_code = st.text_input(
+                "Recovery code", type="password", max_chars=100
+            )
+            recovery_password = st.text_input("New password", type="password", key="recovery_password")
+            recovery_confirm = st.text_input(
+                "Confirm new password", type="password", key="recovery_confirm"
+            )
+            recover = st.form_submit_button("Reset Password")
+        if recover:
+            if recovery_password != recovery_confirm:
+                st.error("Passwords do not match.")
+            else:
+                try:
+                    recover_password(recovery_username, recovery_code, recovery_password)
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    st.success("Password reset. Sign in with your new password and create a new recovery code.")

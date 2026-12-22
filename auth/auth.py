@@ -1,4 +1,7 @@
+import hashlib
+import hmac
 import re
+import secrets
 from datetime import datetime, timezone
 
 import bcrypt
@@ -73,7 +76,10 @@ def update_user(username, update):
         if row is None:
             raise ValueError("User not found")
         user = row[0]
+        old_role = user.get("role")
         update(user)
+        if user.get("role") != old_role:
+            user.pop("recovery_code_hash", None)
         user["updated_at"] = datetime.now(timezone.utc).isoformat()
         conn.execute("UPDATE goam_users SET data = %s WHERE username = %s", (Jsonb(user), username))
 
@@ -193,6 +199,7 @@ def change_password(username, old_password, new_password):
         if not verify_password(old_password, user.get("password_hash", "")):
             raise ValueError("Current password is incorrect.")
         user["password_hash"] = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt(rounds=12)).decode()
+        user.pop("recovery_code_hash", None)
 
     update_user(username, change)
 
@@ -200,7 +207,57 @@ def change_password(username, old_password, new_password):
 def reset_password(username, new_password):
     validate_password(new_password)
     hashed = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt(rounds=12)).decode()
-    update_user(username, lambda user: user.update(password_hash=hashed))
+
+    def reset(user):
+        user["password_hash"] = hashed
+        user["credential_version"] = secrets.token_hex(16)
+        user.pop("recovery_code_hash", None)
+
+    update_user(username, reset)
+
+
+def create_recovery_code(username, password):
+    code = secrets.token_urlsafe(32)
+    code_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
+
+    def save(user):
+        if user.get("role") != "member" or not user.get("verified"):
+            raise ValueError("Recovery codes are available only to approved members.")
+        if not verify_password(password, user.get("password_hash", "")):
+            raise ValueError("Current password is incorrect.")
+        user["recovery_code_hash"] = code_hash
+
+    update_user(username, save)
+    return code
+
+
+def recover_password(username, code, new_password):
+    validate_password(new_password)
+    username = normalize_username(username)
+    code = code.strip()
+    error = "Invalid recovery details or recovery unavailable. Contact an administrator."
+    if not valid_username(username) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", code):
+        raise ValueError(error)
+    code_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT data FROM goam_users WHERE username = %s FOR UPDATE", (username,)
+        ).fetchone()
+        user = row[0] if row else None
+        saved_hash = user.get("recovery_code_hash", "") if user else ""
+        if (not user or user.get("role") != "member" or not user.get("verified")
+                or not isinstance(saved_hash, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", saved_hash)
+                or not hmac.compare_digest(saved_hash, code_hash)):
+            raise ValueError(error)
+        user["password_hash"] = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt(rounds=12)).decode()
+        user["credential_version"] = secrets.token_hex(16)
+        user.pop("recovery_code_hash", None)
+        user["updated_at"] = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "UPDATE goam_users SET data = %s WHERE username = %s", (Jsonb(user), username)
+        )
+        conn.execute("DELETE FROM goam_login_attempts WHERE username = %s", (username,))
 
 
 def get_player_name(username, user):

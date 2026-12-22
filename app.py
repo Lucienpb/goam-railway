@@ -81,6 +81,10 @@ if not user or not user.get("verified"):
     st.session_state.clear()
     st.warning("Your account is no longer available.")
     st.stop()
+if st.session_state.get("credential_version") != user.get("credential_version"):
+    st.session_state.clear()
+    st.warning("Your password was reset. Please sign in again.")
+    st.stop()
 role = user.get("role", "member")
 st.session_state.role = role
 

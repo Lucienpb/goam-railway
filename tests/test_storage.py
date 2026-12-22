@@ -16,10 +16,12 @@ from psycopg.conninfo import make_conninfo
 from auth.auth import (
     authenticate,
     change_password,
+    create_recovery_code,
     create_user,
     get_photo,
     get_user,
     register_user,
+    recover_password,
     reset_password,
     update_user,
     verify_user,
@@ -229,6 +231,23 @@ class HandicapLookupStorageTests(unittest.TestCase):
 
 
 class NavigationTests(unittest.TestCase):
+    def test_password_reset_invalidates_existing_session(self):
+        from streamlit.testing.v1 import AppTest
+
+        with patch("utils.storage.initialize"), \
+             patch("auth.auth.get_user", return_value={
+                 "verified": True, "role": "member", "credential_version": "new-version",
+             }):
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30)
+            app.session_state["authenticated"] = True
+            app.session_state["username"] = "test.member"
+            app.session_state["credential_version"] = "old-version"
+            app.session_state["last_activity"] = datetime.now()
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("password was reset" in entry.value for entry in app.warning))
+            self.assertNotIn("authenticated", app.session_state)
+
     def test_grouped_navigation_and_admin_access(self):
         from streamlit.testing.v1 import AppTest
 
@@ -468,6 +487,112 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("HNA Membership: 0012345", [entry.value for entry in app.text])
 
 
+class RecoveryCodeTests(unittest.TestCase):
+    def setUp(self):
+        self.user = {
+            "role": "member",
+            "verified": True,
+            "password_hash": bcrypt.hashpw(b"old-password", bcrypt.gensalt(rounds=4)).decode(),
+        }
+        self.connection = MagicMock()
+        self.connection.execute.side_effect = self.execute
+        connect_patch = patch("auth.auth.connect")
+        self.connect = connect_patch.start()
+        self.addCleanup(connect_patch.stop)
+        self.connect.return_value.__enter__.return_value = self.connection
+
+    def execute(self, statement, params):
+        result = MagicMock()
+        if statement.startswith("SELECT data FROM goam_users"):
+            result.fetchone.return_value = (self.user.copy(),) if params[0] == "test.member" else None
+        elif statement.startswith("UPDATE goam_users"):
+            self.user = params[0].obj.copy()
+        return result
+
+    def test_member_can_use_code_once_and_replace_it(self):
+        old_code = create_recovery_code("Test.Member", "old-password")
+        code = create_recovery_code("test.member", "old-password")
+        self.assertNotEqual(old_code, code)
+        self.assertNotIn(code, str(self.user))
+        with self.assertRaisesRegex(ValueError, "Invalid recovery"):
+            recover_password("test.member", old_code, "new-password")
+        recover_password("test.member", code, "new-password")
+        self.assertTrue(bcrypt.checkpw(b"new-password", self.user["password_hash"].encode()))
+        self.assertNotIn("recovery_code_hash", self.user)
+        self.assertIn("credential_version", self.user)
+        with self.assertRaisesRegex(ValueError, "Invalid recovery"):
+            recover_password("test.member", code, "another-password")
+        self.assertTrue(any("DELETE FROM goam_login_attempts" in call.args[0]
+                            for call in self.connection.execute.call_args_list))
+
+    def test_admin_unverified_and_invalid_credentials_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Current password"):
+            create_recovery_code("test.member", "wrong")
+        code = create_recovery_code("test.member", "old-password")
+        for role, verified in (("admin", True), ("member", False)):
+            self.user.update(role=role, verified=verified)
+            with self.subTest(role=role, verified=verified):
+                with self.assertRaisesRegex(ValueError, "only to approved members"):
+                    create_recovery_code("test.member", "old-password")
+                with self.assertRaisesRegex(ValueError, "Invalid recovery"):
+                    recover_password("test.member", code, "new-password")
+        with self.assertRaisesRegex(ValueError, "Invalid recovery"):
+            recover_password("missing.member", code, "new-password")
+
+    def test_password_or_role_change_revokes_code(self):
+        create_recovery_code("test.member", "old-password")
+        change_password("test.member", "old-password", "new-password")
+        self.assertNotIn("recovery_code_hash", self.user)
+        create_recovery_code("test.member", "new-password")
+        update_user("test.member", lambda user: user.update(role="admin"))
+        update_user("test.member", lambda user: user.update(role="member"))
+        self.assertNotIn("recovery_code_hash", self.user)
+        create_recovery_code("test.member", "new-password")
+        reset_password("test.member", "admin-reset-password")
+        self.assertNotIn("recovery_code_hash", self.user)
+        self.assertIn("credential_version", self.user)
+
+    def test_recovery_form_and_member_profile(self):
+        from streamlit.testing.v1 import AppTest
+        from auth import login_page, profile_page
+
+        with patch.object(login_page, "recover_password") as recover:
+            app = AppTest.from_string(
+                "from auth.login_page import show_login_page\nshow_login_page()"
+            ).run()
+            app.text_input(key="recovery_username").set_value("Test.Member")
+            next(input_ for input_ in app.text_input if input_.label == "Recovery code").set_value("saved-code")
+            app.text_input(key="recovery_password").set_value("new-password")
+            app.text_input(key="recovery_confirm").set_value("new-password")
+            next(button for button in app.button if button.label == "Reset Password").click().run()
+            self.assertFalse(app.exception)
+            recover.assert_called_once_with("Test.Member", "saved-code", "new-password")
+            self.assertTrue(any("Password reset" in message.value for message in app.success))
+
+        with patch.object(profile_page, "get_user", return_value=self.user), \
+             patch.object(profile_page, "get_player_name", return_value=None), \
+             patch.object(profile_page, "get_photo", return_value=None), \
+             patch.object(profile_page, "create_recovery_code", return_value="one-time-code") as create:
+            app = AppTest.from_string(
+                "from auth.profile_page import show_profile_page\nshow_profile_page('test.member')"
+            ).run()
+            next(input_ for input_ in app.text_input
+                 if input_.label == "Current password for recovery code").set_value("old-password")
+            next(button for button in app.button if button.label == "Create recovery code").click().run()
+            self.assertFalse(app.exception)
+            create.assert_called_once_with("test.member", "old-password")
+            self.assertEqual(app.code[0].value, "one-time-code")
+
+        self.user["role"] = "admin"
+        with patch.object(profile_page, "get_user", return_value=self.user), \
+             patch.object(profile_page, "get_player_name", return_value=None), \
+             patch.object(profile_page, "get_photo", return_value=None):
+            app = AppTest.from_string(
+                "from auth.profile_page import show_profile_page\nshow_profile_page('test.member')"
+            ).run()
+            self.assertNotIn("Create recovery code", [button.label for button in app.button])
+
+
 @unittest.skipUnless(os.environ.get("GOAM_TEST_DATABASE_URL"), "requires disposable PostgreSQL")
 class PostgresTests(unittest.TestCase):
     def setUp(self):
@@ -485,6 +610,35 @@ class PostgresTests(unittest.TestCase):
             os.environ["DATABASE_URL"] = self.original_url
         with psycopg.connect(self.test_url, autocommit=True) as conn:
             conn.execute(psycopg.sql.SQL("DROP SCHEMA {} CASCADE").format(psycopg.sql.Identifier(self.schema)))
+
+    def test_member_recovery_from_login_screen(self):
+        from streamlit.testing.v1 import AppTest
+
+        initialize()
+        create_user("Test Member", "Test.Member", "old-password", "member")
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+        app.text_input[0].set_value("Test.Member")
+        app.text_input[1].set_value("old-password")
+        next(button for button in app.button if button.label == "Login").click().run()
+        self.assertFalse(app.exception)
+        next(input_ for input_ in app.text_input
+             if input_.label == "Current password for recovery code").set_value("old-password")
+        next(button for button in app.button if button.label == "Create recovery code").click().run()
+        self.assertFalse(app.exception)
+        code = app.code[0].value
+        next(button for button in app.sidebar.button if button.label == "🚪 Logout").click().run()
+        app.text_input(key="recovery_username").set_value("Test.Member")
+        next(input_ for input_ in app.text_input if input_.label == "Recovery code").set_value(code)
+        app.text_input(key="recovery_password").set_value("new-password")
+        app.text_input(key="recovery_confirm").set_value("new-password")
+        next(button for button in app.button if button.label == "Reset Password").click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Password reset" in message.value for message in app.success))
+        app.text_input[0].set_value("Test.Member")
+        app.text_input[1].set_value("new-password")
+        next(button for button in app.button if button.label == "Login").click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.session_state["authenticated"])
 
     def test_offline_username_migration_preserves_account_and_removes_email(self):
         with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
@@ -543,9 +697,14 @@ class PostgresTests(unittest.TestCase):
         self.assertIsNotNone(authenticate("first.member", "another-password")[0])
         reset_password("first.member", "reset-password")
         self.assertIsNotNone(authenticate("first.member", "reset-password")[0])
+        recovery_code = create_recovery_code("first.member", "reset-password")
+        recover_password("first.member", recovery_code, "recovered-password")
+        self.assertIsNotNone(authenticate("first.member", "recovered-password")[0])
+        with self.assertRaises(ValueError):
+            recover_password("first.member", recovery_code, "another-password")
         for _ in range(5):
             self.assertIsNone(authenticate("first.member", "wrong")[0])
-        self.assertIn("Too many", authenticate("first.member", "reset-password")[1])
+        self.assertIn("Too many", authenticate("first.member", "recovered-password")[1])
 
     def test_streamlit_login_and_main_pages(self):
         from streamlit.testing.v1 import AppTest
