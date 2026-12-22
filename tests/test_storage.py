@@ -435,6 +435,22 @@ class RegistrationTests(unittest.TestCase):
             self.assertTrue(any("administrator must approve" in message.value for message in app.success))
             self.assertTrue(any("New.Member2" in message.value for message in app.success))
 
+    def test_registration_shows_read_only_username_preview(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_string(
+            "from auth.login_page import show_login_page\nshow_login_page()"
+        ).run()
+        name = next(widget for widget in app.text_input if widget.label == "Full Name")
+        name.set_value("Mary Anne Smith-Jones").run()
+        preview = next(widget for widget in app.text_input if widget.label == "Username (preview)")
+        self.assertTrue(preview.disabled)
+        self.assertEqual(preview.value, "Mary.Anne.Smith-Jones")
+        next(widget for widget in app.text_input if widget.label == "Full Name").set_value("Mary  Smith").run()
+        preview = next(widget for widget in app.text_input if widget.label == "Username (preview)")
+        self.assertEqual(preview.value, "")
+        self.assertTrue(any("final username" in caption.value for caption in app.caption))
+
     def test_admin_shows_duplicate_hna_approval_error(self):
         from streamlit.testing.v1 import AppTest
         from auth import admin_page

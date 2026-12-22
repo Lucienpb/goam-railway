@@ -3,7 +3,10 @@ from pathlib import Path
 
 import streamlit as st
 
-from auth.auth import authenticate, get_player_name, normalize_username, recover_password, register_user
+from auth.auth import (
+    authenticate, get_player_name, normalize_username, recover_password, register_user,
+    username_from_name,
+)
 
 
 def show_login_page():
@@ -40,12 +43,21 @@ def show_login_page():
                     st.rerun()
     with register_tab:
         st.info("New accounts need administrator approval before you can sign in.")
+        name = st.text_input(
+            "Full Name", max_chars=120,
+            help="Use letters and hyphens, with one space between names and surname. "
+                 "Your username is created from all names.",
+        )
+        try:
+            username_preview = username_from_name(name)
+        except ValueError:
+            username_preview = ""
+        st.text_input("Username (preview)", value=username_preview, disabled=True)
+        st.caption(
+            "Enter a valid full name to see your username. If it is already taken, "
+            "a number will be added; your final username is shown after registration."
+        )
         with st.form("register", clear_on_submit=True):
-            name = st.text_input(
-                "Full Name", max_chars=120,
-                help="Use letters and hyphens, with one space between names and surname. "
-                     "Your username is created from all names.",
-            )
             hna_number = st.text_input(
                 "HNA Membership Number (optional)",
                 key="register_hna_number",

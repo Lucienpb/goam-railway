@@ -34,7 +34,8 @@ New users register with their full name and password, and may provide an
 optional HNA membership number. The full name must contain at least two names,
 using letters and hyphens with a single space between names. A username is
 created from all names, for example `Mary Anne Smith` becomes `Mary.Anne.Smith`.
-The number is stored as entered (including
+The registration screen displays a read-only preview; the final username is
+shown after registration. The number is stored as entered (including
 leading zeroes) and shown to administrators for review. Registrations are
 created as unverified member accounts and require administrator approval in
 User Management before sign-in. Login is case-insensitive. If a username is

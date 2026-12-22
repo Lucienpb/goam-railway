@@ -133,8 +133,7 @@ def create_user(name, username, password, role):
     return _insert_user(username, user)
 
 
-def register_user(name, password, hna_number=""):
-    hna_number = (hna_number or "").strip()
+def username_from_name(name):
     parts = name.split(" ")
     if (len(name) > 120 or len(parts) < 2 or any(
         not all(segment.isalpha() for segment in part.split("-")) for part in parts
@@ -143,6 +142,12 @@ def register_user(name, password, hna_number=""):
             "Enter at least a name and surname using letters and hyphens, "
             "with one space between names."
         )
+    return name.replace(" ", ".")
+
+
+def register_user(name, password, hna_number=""):
+    username = username_from_name(name)
+    hna_number = (hna_number or "").strip()
     if len(hna_number) > 32 or any(ord(char) < 32 for char in hna_number):
         raise ValueError("Enter a valid HNA membership number of at most 32 characters.")
     validate_password(password)
@@ -154,7 +159,7 @@ def register_user(name, password, hna_number=""):
         "verified": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    return _insert_user(name.replace(" ", "."), user)
+    return _insert_user(username, user)
 
 
 def delete_user(username):
