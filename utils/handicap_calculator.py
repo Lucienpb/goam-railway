@@ -4,6 +4,7 @@ Handicap Calculator Module - Handles handicap calculations
 import pandas as pd
 import streamlit as st
 import json
+from utils.handicap_math import calculate_course_handicap
 from utils.json_utils import load_json
 
 # ================================================================================
@@ -66,21 +67,6 @@ def _flatten_course_json(data):
     df = pd.DataFrame(rows)
     df = df.fillna("")
     return df
-
-
-# ================================================================================
-# CALCULATE COURSE HANDICAP
-# ================================================================================
-def calculate_course_handicap(handicap_index, slope_rating, course_rating, par):
-    """Calculate course handicap from index and course data"""
-    try:
-        index = float(handicap_index)
-        slope = float(slope_rating)
-        rating = float(course_rating)
-        par_val = float(par)
-        return index * (slope / 113.0) + (rating - par_val)
-    except:
-        return None
 
 
 # ================================================================================

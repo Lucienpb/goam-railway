@@ -14,6 +14,8 @@ rows and results are retained in PostgreSQL for history; credential fields are
 excluded. These runs are stored in `goam_handicap_lookup_runs`. A batch logs in
 once and searches sequentially; results and errors are shown before download.
 Excel membership numbers should be stored as text to preserve leading zeroes.
+Course handicaps in the calculator and HNA lookup use the full calculation and
+round to the nearest whole number, with half strokes rounded upwards.
 
 The Course Map uses optional `Latitude` and `Longitude` columns in
 `Course_Information.xlsx` (decimal degrees). Include both values for each

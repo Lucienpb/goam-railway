@@ -8,6 +8,7 @@ from openpyxl import load_workbook
 from apps.handicap_lookup import (
     _batch_columns,
     _batch_row,
+    _course_handicap,
     _spreadsheet_rows,
     show_batch_lookup,
 )
@@ -70,6 +71,12 @@ class HandicapScraperTests(unittest.TestCase):
 
 
 class BatchLookupTests(unittest.TestCase):
+    def test_course_handicap_rounds_half_up(self):
+        tee = {"Slope Rating": 113, "Course Rating": 72.1, "Par": 72}
+        self.assertEqual(_course_handicap(10.4, tee), 11)
+        with patch("apps.handicap_lookup.lookup_handicap", return_value=("Jane", 10.4)):
+            self.assertEqual(_batch_row(None, "123", "20", "", tee)["course_handicap"], 11)
+
     def test_requires_membership_and_cap_columns(self):
         with self.assertRaisesRegex(ValueError, "membership and cap"):
             _batch_columns(pd.DataFrame({"membership": ["1"]}))

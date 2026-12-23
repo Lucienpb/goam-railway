@@ -8,7 +8,8 @@ import pandas as pd
 import streamlit as st
 from openpyxl.utils.exceptions import InvalidFileException
 
-from utils.handicap_calculator import calculate_course_handicap, render_course_tee_selector
+from utils.handicap_calculator import render_course_tee_selector
+from utils.handicap_math import calculate_rounded_course_handicap
 from utils.handicap_scraper import HandicapLookupError, handicap_session, lookup_handicap
 from utils.storage import complete_handicap_lookup_run, create_handicap_lookup_run
 from utils.spreadsheet_utils import read_uploaded_table
@@ -25,10 +26,9 @@ def _course_tee(course_data, key):
 def _course_handicap(index, tee):
     if index is None or tee is None:
         return None
-    value = calculate_course_handicap(
+    return calculate_rounded_course_handicap(
         index, tee["Slope Rating"], tee["Course Rating"], tee["Par"]
     )
-    return round(value) if value is not None else None
 
 
 def show_single_lookup(course_data):

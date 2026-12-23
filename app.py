@@ -15,7 +15,8 @@ from auth.admin_page import show_admin_page
 from auth.auth import get_user
 from auth.login_page import show_login_page
 from auth.profile_page import show_profile_page
-from utils.handicap_calculator import load_course_data, render_course_tee_selector, calculate_course_handicap
+from utils.handicap_calculator import load_course_data, render_course_tee_selector
+from utils.handicap_math import calculate_rounded_course_handicap
 from utils.storage import UsernameMigrationRequired, initialize
 
 
@@ -153,8 +154,10 @@ elif page == "handicap":
     if course_data is not None and not course_data.empty:
         _, _, tee = render_course_tee_selector(course_data, "calc")
         if tee is not None:
-            handicap = calculate_course_handicap(index, tee["Slope Rating"], tee["Course Rating"], tee["Par"])
-            st.metric("Course Handicap", round(handicap) if handicap is not None else "N/A")
+            handicap = calculate_rounded_course_handicap(
+                index, tee["Slope Rating"], tee["Course Rating"], tee["Par"]
+            )
+            st.metric("Course Handicap", handicap if handicap is not None else "N/A")
     else:
         st.info("Import course data in Data Manager.")
 elif page == "users":
