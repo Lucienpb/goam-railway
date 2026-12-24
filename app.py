@@ -148,7 +148,7 @@ elif page in ("handicap_single", "handicap_batch"):
     else:
         show_batch_lookup(course_data)
 elif page == "course_map":
-    show_course_map()
+    show_course_map(user)
 elif page == "handicap":
     st.header("Handicap Calculator")
     index = st.number_input("Handicap Index", min_value=0.0, max_value=54.0, step=0.1)

@@ -54,8 +54,12 @@ Archived records omitted from a full import are retained.
 The Course Map uses optional `Latitude` and `Longitude` columns in
 `Course_Information.xlsx` (decimal degrees). Include both values for each
 course; they may be repeated across tee rows. Existing locations are preserved
-when a full course-data upload omits the coordinate columns. On the map, select
-a marker to view its tee names, slope ratings, course ratings and pars.
+when a full course-data upload omits the coordinate columns. Hover over a map
+marker to see the logged-in player's best, worst and average strokes and IPS
+from recorded rounds at that course (strokes and IPS are ranked independently).
+Select a marker to view its tee names, slope ratings, course ratings and pars.
+Course names are matched using known aliases and common club-name suffixes;
+ambiguous course names are not linked automatically.
 Admins can also create and edit courses and tees directly in Course Manager.
 Archiving hides a course from the map and handicap selectors while preserving
 its data and historical scores or pairings.

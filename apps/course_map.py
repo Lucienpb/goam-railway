@@ -1,9 +1,28 @@
 import math
+import re
+from collections import Counter
 
+import pandas as pd
 import pydeck as pdk
 import streamlit as st
 
+from backend.goam_calculator import GOAMCalculator
 from utils.json_utils import load_json
+from utils.player_records import (
+    ambiguous_player_names, find_account_player, name_key, player_name_map,
+    player_names, player_nicknames,
+)
+
+
+def _course_key(name):
+    canonical = GOAMCalculator._canonical_course_name(name)
+    key = name_key(canonical)
+    if key in {"pgc", "pretoria golf club"}:
+        return "pretoria golf club"
+    if key == "pretoria country club":
+        return key
+    key = re.sub(r"\s+(?:golf\s+(?:and\s+)?country\s+club|golf\s+club|country\s+club|cc|gc)$", "", key)
+    return {"the els club - copperleaf": "copperleaf"}.get(key, key)
 
 
 def _is_missing_coordinate(value):
@@ -64,7 +83,49 @@ def _course_tees(course_info):
     ]
 
 
-def show_course_map():
+def _course_score_summaries(scores, players, player):
+    rounds = GOAMCalculator.build_from_json(scores)
+    if rounds.empty:
+        return {}, 0
+    aliases = player_name_map(players)
+    player_key = name_key(player.get("name"))
+    rounds = rounds[
+        rounds["Name"].map(lambda name: name_key(aliases.get(name_key(name))) == player_key)
+    ].copy()
+    if rounds.empty:
+        return {}, 0
+
+    rounds["Course"] = rounds["Course"].map(_course_key)
+    invalid_count = 0
+    for column in ("Strokes", "IPS"):
+        original = rounds[column]
+        numeric = pd.to_numeric(original, errors="coerce")
+        finite = numeric.map(math.isfinite)
+        provided = original.notna() & original.map(lambda value: not isinstance(value, str) or bool(value.strip()))
+        invalid_count += int((provided & ~finite).sum())
+        rounds[column] = numeric.where(finite)
+
+    summaries = {}
+    for course, group in rounds.groupby("Course"):
+        strokes = group["Strokes"].dropna()
+        ips = group["IPS"].dropna()
+
+        def display(value):
+            return f"{value:g}" if pd.notna(value) else "N/A"
+
+        def average(values):
+            return f"{values.mean():.1f}" if not values.empty else "N/A"
+
+        summaries[course] = (
+            f"Best: {display(strokes.min())} strokes / {display(ips.max())} IPS\n"
+            f"Worst: {display(strokes.max())} strokes / {display(ips.min())} IPS\n"
+            f"Average: {average(strokes)} strokes / {average(ips)} IPS\n"
+            "Strokes and IPS ranked separately."
+        )
+    return summaries, invalid_count
+
+
+def show_course_map(user):
     st.title("Golf Course Map")
     course_data = load_json("data/course_data.json")
     if not isinstance(course_data, dict):
@@ -88,7 +149,40 @@ def show_course_map():
         st.info("Add valid latitude and longitude values to display course markers.")
         return
 
-    st.caption("Select a marker to view the course's tee details.")
+    summaries = {}
+    no_scores = "Score statistics are unavailable."
+    players = load_json("data/players.json")
+    if not isinstance(players, list) or not all(isinstance(player, dict) for player in players):
+        st.error("Player data is unavailable; course score statistics cannot be shown.")
+    else:
+        player = find_account_player(players, user)
+        if player is None:
+            st.warning("No unique player matches this account's name and HNA number.")
+            no_scores = "Player account could not be linked."
+        else:
+            scores = load_json("data/goam_scores.json")
+            if not isinstance(scores, dict):
+                st.error("Score data is unavailable; course score statistics cannot be shown.")
+            else:
+                ambiguous = ambiguous_player_names(players)
+                if any(name_key(name) in ambiguous for name in player_names(player) + player_nicknames(player)):
+                    st.warning("Some player names are ambiguous; those recorded scores are not included.")
+                summaries, invalid_count = _course_score_summaries(scores, players, player)
+                if invalid_count:
+                    st.warning("Some recorded score values are invalid and were excluded from course statistics.")
+                no_scores = "No recorded scores at this course."
+
+    course_keys = [_course_key(marker["course"]) for marker in markers]
+    duplicate_keys = {key for key, count in Counter(course_keys).items() if count > 1}
+    if duplicate_keys:
+        st.warning("Some map course names are ambiguous; their score statistics cannot be linked.")
+    for marker, course_key in zip(markers, course_keys):
+        if course_key in duplicate_keys:
+            marker["score_summary"] = "Course name is ambiguous."
+        else:
+            marker["score_summary"] = summaries.get(course_key, no_scores)
+
+    st.caption("Hover for your recorded course statistics; select a marker for tee details.")
     latitude = sum(marker["latitude"] for marker in markers) / len(markers)
     longitude = sum(marker["longitude"] for marker in markers) / len(markers)
     span = max(
@@ -120,7 +214,7 @@ def show_course_map():
             longitude=longitude,
             zoom=zoom,
         ),
-        tooltip={"text": "{course}"},
+        tooltip={"text": "{course}\n{score_summary}"},
     )
     selection = st.pydeck_chart(
         chart,
