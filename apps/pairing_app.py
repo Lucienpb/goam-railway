@@ -9,11 +9,13 @@ import json
 from itertools import combinations
 
 from utils.json_utils import load_json, save_json
+from utils.player_records import name_key, player_names, player_nicknames
 from utils.fourball_generator import generate_fourballs
 from utils.name_utils import (
     normalize_name,
     build_alias_map,
-    build_display_name_map
+    build_display_name_map,
+    ambiguous_aliases,
 )
 from utils.aggrid_helper import show_aggrid
 
@@ -269,7 +271,22 @@ def show_generator_page(players_df, pairings_json, alias_map, display_map):
     st.header("🏌️ 4‑Ball Generator")
 
     matrix = build_pairing_matrix(pairings_json, players_df, alias_map)
-    matrix_players = list(matrix.index)
+    archived_records = [
+        row.to_dict() for _, row in players_df.iterrows()
+        if pd.notna(row.get("archived")) and bool(row.get("archived"))
+    ]
+    archived_names = {
+        name_key(name) for player in archived_records
+        for name in player_names(player) + player_nicknames(player) if name_key(name)
+    }
+
+    def archived_name(name):
+        return (
+            name_key(name) in archived_names
+            or name_key(normalize_name(name, alias_map)) in archived_names
+        )
+
+    matrix_players = [player for player in matrix.index if not archived_name(player)]
     template_rows = _load_scorecard_template_json()
 
     if "pairing_generated_groups" not in st.session_state:
@@ -283,10 +300,19 @@ def show_generator_page(players_df, pairings_json, alias_map, display_map):
 
     guest_players = st.session_state["pairing_guest_players"]
 
+    def is_archived(player):
+        guest = guest_players.get(player)
+        name = guest.get("name", player) if guest else player
+        if not guest and isinstance(name, str) and name.startswith("guest_"):
+            name = name[6:].replace("_", " ")
+        return archived_name(name)
+
     for guest_id, guest_meta in guest_players.items():
         display_map[guest_id] = guest_meta.get("name", guest_id)
 
-    all_players = matrix_players + [gid for gid in guest_players if gid not in matrix_players]
+    all_players = matrix_players + [
+        gid for gid in guest_players if gid not in matrix_players and not is_archived(gid)
+    ]
 
     if "pairing_selected_players" not in st.session_state:
         st.session_state["pairing_selected_players"] = all_players.copy()
@@ -301,7 +327,9 @@ def show_generator_page(players_df, pairings_json, alias_map, display_map):
     if st.button("Add Guest"):
         name_clean = guest_name.strip()
 
-        if name_clean:
+        if name_clean and archived_name(name_clean):
+            st.error("Archived players must be restored before they can be paired.")
+        elif name_clean:
             guest_id = "guest_" + name_clean.lower().replace(" ", "_")
 
             guest_players[guest_id] = {
@@ -331,14 +359,17 @@ def show_generator_page(players_df, pairings_json, alias_map, display_map):
     for guest_id, guest_meta in guest_players.items():
         display_map[guest_id] = guest_meta.get("name", guest_id)
 
-    all_players = matrix_players + [gid for gid in guest_players if gid not in matrix_players]
+    all_players = matrix_players + [
+        gid for gid in guest_players if gid not in matrix_players and not is_archived(gid)
+    ]
 
     st.subheader("📝 Select Players Playing This Month")
-    valid_defaults = [p for p in st.session_state["pairing_selected_players"] if p in all_players]
+    st.session_state["pairing_selected_players"] = [
+        player for player in st.session_state["pairing_selected_players"] if player in all_players
+    ]
     selected_players = st.multiselect(
         "Choose players for this month",
         all_players,
-        default=valid_defaults if valid_defaults else all_players,
         key="pairing_selected_players",
         format_func=lambda p: display_map.get(p, p)
     )
@@ -452,6 +483,10 @@ def show_generator_page(players_df, pairings_json, alias_map, display_map):
 
     final_groups = st.session_state.get("pairing_generated_groups", [])
 
+    if any(is_archived(player) for group in final_groups for player in group):
+        st.warning("An archived player is in the saved fourballs. Generate new fourballs before continuing.")
+        return
+
     if final_groups:
         st.subheader("🏌️ Fourballs for Next Month")
 
@@ -530,11 +565,13 @@ def show_generator_page(players_df, pairings_json, alias_map, display_map):
                         st.rerun()
 
         if st.button("Reset Manual Changes"):
-            st.session_state["pairing_generated_groups"] = [
-                list(g) for g in st.session_state.get("pairing_generated_groups_original", [])
-            ]
-            st.success("Manual changes reset to the generated fourballs.")
-            st.rerun()
+            original = st.session_state.get("pairing_generated_groups_original", [])
+            if any(is_archived(player) for group in original for player in group):
+                st.error("The original fourballs include an archived player. Generate new fourballs.")
+            else:
+                st.session_state["pairing_generated_groups"] = [list(g) for g in original]
+                st.success("Manual changes reset to the generated fourballs.")
+                st.rerun()
 
         st.subheader("🧾 Scorecard from Fourballs")
         if not template_rows:
@@ -563,6 +600,9 @@ def show_generator_page(players_df, pairings_json, alias_map, display_map):
             scorecard_rows = st.session_state.get("pairing_generated_scorecard_rows", [])
             if scorecard_rows:
                 st.dataframe(pd.DataFrame(scorecard_rows), hide_index=True, use_container_width=True)
+                if any(is_archived(row.get("Name", "")) for row in scorecard_rows):
+                    st.warning("The scorecard includes an archived player. Create it again before saving.")
+                    return
 
                 save_path = "data/generated_scorecard.json"
                 json_payload = {
@@ -602,7 +642,19 @@ def run(mode="matrix"):
 
     pairings_json, warnings = validate_and_map_names(players_df, raw_pairings, alias_map)
 
-    # mismatches hidden
+    ambiguous = ambiguous_aliases(players_df)
+    unmatched_aliases = sorted({
+        str(player)
+        for month in raw_pairings.values()
+        for group in month["fourballs"]
+        for player in group["players"]
+        if name_key(player) in ambiguous
+    })
+    if unmatched_aliases:
+        st.warning(
+            "Some recorded pairing names are ambiguous and cannot be linked automatically: "
+            + ", ".join(unmatched_aliases)
+        )
 
     if mode == "matrix":
         show_matrix_page(players_df, pairings_json, alias_map, display_map)

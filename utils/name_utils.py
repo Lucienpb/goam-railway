@@ -4,32 +4,37 @@
 #   - Normalize input names to official names
 #---------------------------------
 
-import re
+from utils.player_records import name_key
 
-def build_alias_map(players_df):
+def _alias_owners(players_df):
     """
     Build a dynamic alias map from players.json.
     Maps all nicknames and variations to the player's official name.
     """
-    alias_map = {}
+    owners = {}
 
     for _, row in players_df.iterrows():
         official = row["name"].strip()
-
-        # Map official name → official name
-        alias_map[official.lower()] = official
-
-        # Map last name alone
-        last = official.split()[-1].lower()
-        alias_map[last] = official
-
-        # Map nickname columns
+        aliases = [official, official.split()[-1]]
         for col in ["Nick1", "Nick2", "Nick3", "Nick4"]:
             if col in row and isinstance(row[col], str) and row[col].strip():
-                alias = row[col].strip().lower()
-                alias_map[alias] = official
+                aliases.append(row[col])
+        previous_names = row.get("previous_names")
+        if isinstance(previous_names, list):
+            aliases.extend(previous_names)
+        for alias in aliases:
+            if isinstance(alias, str) and name_key(alias):
+                owners.setdefault(name_key(alias), set()).add(official)
+    return owners
 
-    return alias_map
+
+def build_alias_map(players_df):
+    owners = _alias_owners(players_df)
+    return {alias: next(iter(names)) for alias, names in owners.items() if len(names) == 1}
+
+
+def ambiguous_aliases(players_df):
+    return {alias for alias, names in _alias_owners(players_df).items() if len(names) > 1}
 
 
 def build_display_name_map(players_df):
@@ -57,7 +62,7 @@ def normalize_name(name, alias_map):
     if not isinstance(name, str):
         return name
 
-    cleaned = re.sub(r"\s+", " ", name.strip()).lower()
+    cleaned = name_key(name)
 
     if cleaned in alias_map:
         return alias_map[cleaned]

@@ -64,10 +64,11 @@ class DataManagerUploadTests(unittest.TestCase):
 
         with patch("admin.data_manager_page.read_document", return_value=(existing * 2, 1)), \
              patch("admin.data_manager_page.save_versioned") as save:
-            full_load_players(frame)
-            self.assertNotIn("handicap_cap_year", save.call_args.args[1][0])
+            with self.assertRaisesRegex(ValueError, "duplicate membership"):
+                full_load_players(frame)
             with self.assertRaisesRegex(ValueError, "duplicate membership"):
                 delta_load_players(frame)
+            save.assert_not_called()
 
     @patch("admin.data_manager_page._load_valid_course_names", return_value=["Example"])
     def test_csv_style_score_table_uses_month_and_course_columns(self, _courses):

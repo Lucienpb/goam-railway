@@ -113,7 +113,7 @@ if role == "admin":
         "User Management": "users",
         "Course Manager": "course_manager",
         "Data Manager": "data",
-        "User Data": "user_data",
+        "Player Manager": "user_data",
         "Annual HI Caps": "annual_caps",
     }
 

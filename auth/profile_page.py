@@ -9,6 +9,9 @@ from auth.auth import (
 from backend.goam_calculator import GOAMCalculator
 from utils.json_utils import load_json
 from utils.annual_caps import CAPS_START_YEAR, confirmed_cap, current_goam_year
+from utils.player_records import (
+    ambiguous_recorded_names, find_account_player, player_name_map, resolve_player_name,
+)
 
 
 def show_profile_page(username):
@@ -33,9 +36,14 @@ def show_profile_page(username):
     st.subheader("📊 My GOAM Stats")
     if player_name:
         players = load_json("data/players.json")
-        player = next(
-            (p for p in players if p.get("name", "").lower() == player_name.lower()), {}
-        )
+        if not isinstance(players, list):
+            st.error("Player data is unavailable.")
+            return
+        player = find_account_player(players, user)
+        if player is None:
+            st.warning("No unique player matches this account's name and HNA number.")
+            return
+        linked_name = player.get("name") or player_name
         st.text(f"HNA Membership: {user.get('hna_number') or player.get('membership', 'N/A')}")
         year = current_goam_year()
         cap = confirmed_cap(player, year) if year >= CAPS_START_YEAR else player.get("handicap_index")
@@ -46,16 +54,21 @@ def show_profile_page(username):
         )
         season = GOAMCalculator.build_from_json(load_json("data/goam_scores.json"))
         if not season.empty:
-            rounds = season[season["Name"].str.lower() == player_name.lower()]
+            ambiguous = ambiguous_recorded_names(season["Name"], players)
+            if ambiguous:
+                st.warning("Some recorded score names are ambiguous and cannot be linked automatically: " + ", ".join(ambiguous))
+            names = player_name_map(players)
+            season["Name"] = season["Name"].map(lambda value: resolve_player_name(value, names))
+            rounds = season[season["Name"].str.lower() == linked_name.lower()]
             if not rounds.empty:
                 max_ips = season.groupby("Course")["IPS"].transform("max")
                 min_ips = season.groupby("Course")["IPS"].transform("min")
-                matching = season["Name"].str.lower() == player_name.lower()
+                matching = season["Name"].str.lower() == linked_name.lower()
                 wins = int((matching & (season["IPS"] == max_ips)).sum())
                 ox_count = int((matching & (season["IPS"] == min_ips)).sum())
                 leaderboard = season.groupby("Name")["IPS"].sum().sort_values(ascending=False)
                 position = next(i for i, name in enumerate(leaderboard.index, 1)
-                                if name.lower() == player_name.lower())
+                                if name.lower() == linked_name.lower())
                 st.markdown(
                     f"📊 **IPS: Avg.** {rounds['IPS'].mean():.1f}  \n"
                     f"📉 **Strokes: Avg.** {rounds['Strokes'].mean():.1f}  \n"

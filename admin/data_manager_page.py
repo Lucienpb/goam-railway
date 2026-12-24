@@ -9,7 +9,8 @@ from datetime import datetime
 import math
 
 from utils.storage import read_document, save_versioned
-from utils.annual_caps import preserve_cap_metadata
+from backend.goam_calculator import GOAMCalculator
+from utils.player_records import blocked_archived_players, merge_player_record, validate_player_record
 from utils.spreadsheet_utils import read_uploaded_sheets, read_uploaded_table
 
 # -------------------------------------------------------------------
@@ -224,12 +225,30 @@ def full_load_players(df: pd.DataFrame):
     incoming_counts = Counter(p["membership"] for p in data)
     if any(count > 1 for count in incoming_counts.values()):
         raise ValueError("Player imports cannot contain duplicate membership numbers.")
-    existing_counts = Counter(p["membership"] for p in (existing or []))
+    existing_counts = Counter(p["membership"] for p in (existing or []) if p.get("membership"))
+    if any(count > 1 for count in existing_counts.values()):
+        raise ValueError("Existing player records have duplicate membership numbers; resolve them before importing.")
     existing_map = {
         p["membership"]: p for p in (existing or [])
-        if existing_counts[p["membership"]] == 1
+        if p.get("membership") and existing_counts[p["membership"]] == 1
     }
-    data = [preserve_cap_metadata(existing_map.get(p["membership"]), p) for p in data]
+    incoming_members = set(incoming_counts)
+    missing_active = [
+        p for p in (existing or [])
+        if p.get("membership") not in incoming_members and not p.get("archived")
+    ]
+    if missing_active:
+        raise ValueError(
+            "Full import omits active players. Include them or archive them first; "
+            "player records are not deleted."
+        )
+    data = [merge_player_record(existing_map.get(p["membership"]), p) for p in data]
+    data.extend(
+        p for p in (existing or [])
+        if p.get("archived") and p.get("membership") not in incoming_members
+    )
+    for index, player in enumerate(data):
+        validate_player_record(player, data, index)
     save_versioned("data/players.json", data, sha=sha)
 
 def delta_load_players(df: pd.DataFrame):
@@ -238,18 +257,23 @@ def delta_load_players(df: pd.DataFrame):
         existing = []
 
     incoming = convert_players_excel_to_json(df)
+    existing_members = [p["membership"] for p in existing if p.get("membership")]
     if (
-        len({p["membership"] for p in existing}) != len(existing)
+        len(set(existing_members)) != len(existing_members)
         or len({p["membership"] for p in incoming}) != len(incoming)
     ):
         raise ValueError("Player data contains duplicate membership numbers; resolve them before merging.")
 
-    existing_map = {p["membership"]: p for p in existing}
-
+    merged = list(existing)
+    positions = {p["membership"]: index for index, p in enumerate(existing) if p.get("membership")}
     for p in incoming:
-        existing_map[p["membership"]] = preserve_cap_metadata(existing_map.get(p["membership"]), p)
-
-    merged = list(existing_map.values())
+        position = positions.get(p["membership"])
+        if position is None:
+            merged.append(p)
+        else:
+            merged[position] = merge_player_record(merged[position], p)
+    for index, player in enumerate(merged):
+        validate_player_record(player, merged, index)
     save_versioned("data/players.json", merged, sha=sha)
 
 # -------------------------------------------------------------------
@@ -310,18 +334,58 @@ def convert_pairings_excel_to_json(df: pd.DataFrame):
     }
 
 
+def _import_players():
+    players, _ = read_document("data/players.json")
+    if players is None:
+        return []
+    if not isinstance(players, list) or not all(isinstance(player, dict) for player in players):
+        raise ValueError("Player data is unavailable; archived players cannot be checked.")
+    return players
+
+
+def _check_archived_import(names, recorded, players, month_key):
+    blocked = blocked_archived_players(
+        names, players, recorded, GOAMCalculator._month_sort_value(month_key)
+    )
+    if blocked:
+        raise ValueError(
+            f"Archived players cannot be added to {month_key}: {', '.join(blocked)}."
+        )
+
+
+def _pairing_names(month):
+    return [
+        player for group in month.get("fourballs", [])
+        for player in group.get("players", [])
+    ]
+
+
 def full_load_pairings(df: pd.DataFrame):
     month_key, data = convert_pairings_excel_to_json(df)
-    _, sha = read_document("data/pairings.json")
+    existing, sha = read_document("data/pairings.json")
+    if existing is None:
+        existing = {}
+    if not isinstance(existing, dict):
+        raise ValueError("Stored pairing data is invalid.")
+    _check_archived_import(
+        _pairing_names(data), _pairing_names(existing.get(month_key, {})),
+        _import_players(), month_key,
+    )
     save_versioned("data/pairings.json", {month_key: data}, sha=sha)
 
 def delta_load_pairings(df: pd.DataFrame):
     existing, sha = read_document("data/pairings.json")
     if existing is None:
         existing = {}
+    if not isinstance(existing, dict):
+        raise ValueError("Stored pairing data is invalid.")
 
     month_key, data = convert_pairings_excel_to_json(df)
 
+    _check_archived_import(
+        _pairing_names(data), _pairing_names(existing.get(month_key, {})),
+        _import_players(), month_key,
+    )
     existing[month_key] = data
     save_versioned("data/pairings.json", existing, sha=sha)
 
@@ -668,7 +732,18 @@ def full_load_goam_scores(xls: dict):
     if loaded_count == 0:
         return 0, skipped
 
-    _, sha = read_document("data/goam_scores.json")
+    existing, sha = read_document("data/goam_scores.json")
+    if existing is None:
+        existing = {}
+    if not isinstance(existing, dict):
+        raise ValueError("Stored score data is invalid.")
+    players = _import_players()
+    for month, record in data.items():
+        _check_archived_import(
+            [player["name"] for player in record.get("players", [])],
+            [player["name"] for player in existing.get(month, {}).get("players", [])],
+            players, month,
+        )
     save_versioned("data/goam_scores.json", data, sha=sha)
     return loaded_count, skipped
 
@@ -678,6 +753,8 @@ def delta_load_goam_scores(xls: dict, duplicate_mode="overwrite"):
     existing, sha = read_document("data/goam_scores.json")
     if existing is None:
         existing = {}
+    if not isinstance(existing, dict):
+        raise ValueError("Stored score data is invalid.")
 
     incoming, skipped = convert_goam_scores_workbook_to_json(xls)
     loaded_count = len(incoming)
@@ -685,11 +762,17 @@ def delta_load_goam_scores(xls: dict, duplicate_mode="overwrite"):
         return 0, skipped, []
 
     skipped_duplicates = []
+    players = _import_players()
 
     for month, data in incoming.items():
         if month in existing and duplicate_mode == "skip":
             skipped_duplicates.append(month)
             continue
+        _check_archived_import(
+            [player["name"] for player in data.get("players", [])],
+            [player["name"] for player in existing.get(month, {}).get("players", [])],
+            players, month,
+        )
         existing[month] = data
 
     loaded_count = loaded_count - len(skipped_duplicates)

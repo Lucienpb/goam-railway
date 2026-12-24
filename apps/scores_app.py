@@ -14,6 +14,9 @@ from backend.goam_loader import GOAMLoader
 from backend.goam_rounds import GOAMRounds
 from backend.goam_calculator import GOAMCalculator
 from utils.annual_caps import CAPS_START_YEAR, current_goam_year
+from utils.player_records import (
+    ambiguous_recorded_names, blocked_archived_players, player_name_map, resolve_player_name,
+)
 from utils.json_utils import load_json, save_json
 from utils.storage import update_document
 
@@ -501,7 +504,33 @@ def _apply_dropped_score_italic(table_df, course_cols, games_col, score_kind):
 # ---------------------------------------------------------
 # LOAD + PREPARE DATA (shared by both pages)
 # ---------------------------------------------------------
-def _load_scores():
+def _linked_score_names(frame, players):
+    names = player_name_map(players)
+    result = frame.copy()
+    result["Name"] = result["Name"].map(lambda value: resolve_player_name(value, names))
+    return result
+
+
+def _warn_ambiguous_score_names(frame, players):
+    names = ambiguous_recorded_names(frame["Name"], players)
+    if names:
+        st.warning("Some recorded score names are ambiguous and cannot be linked automatically: " + ", ".join(names))
+
+
+def _blocked_archived_scores(records, players, scores, month_key):
+    previous_round = scores.get(month_key, {}) if isinstance(scores, dict) else {}
+    previous_players = previous_round.get("players", []) if isinstance(previous_round, dict) else []
+    recorded = [
+        player.get("name", "")
+        for player in previous_players if isinstance(player, dict)
+    ]
+    return blocked_archived_players(
+        [player["name"] for player in records], players, recorded,
+        GOAMCalculator._month_sort_value(month_key),
+    )
+
+
+def _load_scores(link_names=False):
     rounds = _get_rounds_state()
 
     try:
@@ -509,6 +538,12 @@ def _load_scores():
         season_rounds = GOAMCalculator.build_from_json(goam_scores)
         if season_rounds.empty:
             return None, None, "No GOAM scores found. Load data via Data Manager."
+        if link_names:
+            players = load_json("data/players.json")
+            if not isinstance(players, list):
+                raise ValueError("Player data is unavailable; names cannot be linked.")
+            _warn_ambiguous_score_names(season_rounds, players)
+            season_rounds = _linked_score_names(season_rounds, players)
         # --- ADD ROUND NUMBERS ---
         season_rounds = season_rounds.sort_values(["Course"]).reset_index(drop=True)
         season_rounds["Round"] = season_rounds.groupby(["Course"]).ngroup() + 1
@@ -542,7 +577,7 @@ def _load_scores():
 def show_leaderboards():
     st.header("📘 GOAM Scores & Rounds — Leaderboards")
 
-    rounds, all_rounds_df, error = _load_scores()
+    rounds, all_rounds_df, error = _load_scores(link_names=True)
  
     if error:
         st.error(error)
@@ -559,6 +594,19 @@ def show_leaderboards():
         if generated_error:
             st.warning(generated_error)
         elif not generated_df.empty:
+            players = load_json("data/players.json")
+            if not isinstance(players, list):
+                st.error("Player data is unavailable; names cannot be linked.")
+                return
+            blocked = _blocked_archived_scores(
+                [{"name": name} for name in generated_df["Name"]],
+                players, load_json("data/goam_scores.json"), generated_df["Month"].iloc[0],
+            )
+            if blocked:
+                st.error(f"Archived players cannot be added to a new round: {', '.join(blocked)}.")
+                return
+            _warn_ambiguous_score_names(generated_df, players)
+            generated_df = _linked_score_names(generated_df, players)
             all_rounds_df = pd.concat([all_rounds_df, generated_df], ignore_index=True)
             st.caption(
                 f"Included generated scorecard: {generated_df['Course'].iloc[0]} "
@@ -770,10 +818,15 @@ def show_scorecards():
     course_data = load_json("data/course_data.json")
     courses = sorted(course_data.keys()) if isinstance(course_data, dict) else []
     players_data = load_json("data/players.json")
+    players_available = isinstance(players_data, list) and all(
+        isinstance(player, dict) for player in players_data
+    )
+    if not players_available:
+        st.error("Player data is unavailable; rounds cannot be published.")
     player_rows = []
-    if isinstance(players_data, list):
+    if players_available:
         for player in players_data:
-            if not isinstance(player, dict):
+            if player.get("archived"):
                 continue
             name = str(player.get("name", "")).strip()
             if name:
@@ -836,9 +889,14 @@ def show_scorecards():
         else:
             records = direct_editor.fillna("").to_dict(orient="records")
             players, invalid_rows = _build_direct_round_players(records)
-            if invalid_rows:
+            blocked = _blocked_archived_scores(players, players_data, goam_scores, month_key) if players_available else []
+            if not players_available:
+                st.error("Player data is unavailable; the round was not published.")
+            elif invalid_rows:
                 for _, message in invalid_rows:
                     st.error(message)
+            elif blocked:
+                st.error(f"Archived players cannot be added to a new round: {', '.join(blocked)}.")
             elif not players:
                 st.error("Enter at least one player score.")
             else:
@@ -901,15 +959,28 @@ def show_scorecards():
 
         if st.button("Save generated scorecard edits"):
             cleaned_rows = edited_generated_df.fillna("").to_dict(orient="records")
-            save_json(
-                "data/generated_scorecard.json",
-                {
-                    "month_key": month_key,
-                    "course": course_name,
-                    "scorecard": cleaned_rows,
-                },
-            )
-            st.success("Generated scorecard updated.")
+            if not players_available:
+                st.error("Player data is unavailable; the scorecard was not saved.")
+            else:
+                scorecard_players = [
+                    {"name": str(row.get("Name") or "").strip()}
+                    for row in cleaned_rows if str(row.get("Name") or "").strip()
+                ]
+                blocked = _blocked_archived_scores(
+                    scorecard_players, players_data, goam_scores, month_key.strip()
+                )
+                if blocked:
+                    st.error(f"Archived players cannot be added to a new round: {', '.join(blocked)}.")
+                else:
+                    save_json(
+                        "data/generated_scorecard.json",
+                        {
+                            "month_key": month_key,
+                            "course": course_name,
+                            "scorecard": cleaned_rows,
+                        },
+                    )
+                    st.success("Generated scorecard updated.")
 
         if st.button("Publish generated scorecard to GOAM scores"):
             month_key_clean = month_key.strip()
@@ -963,13 +1034,18 @@ def show_scorecards():
 
                     players.append(player)
 
-                if invalid_rows:
+                blocked = _blocked_archived_scores(players, players_data, goam_scores, month_key_clean) if players_available else []
+                if not players_available:
+                    st.error("Player data is unavailable; the round was not published.")
+                elif invalid_rows:
                     st.error(
                         "Strokes and IPS must be numeric for all players before publish. "
                         f"Invalid rows: {invalid_rows}"
                     )
                 elif not players:
                     st.error("No valid player rows found to publish.")
+                elif blocked:
+                    st.error(f"Archived players cannot be added to a new round: {', '.join(blocked)}.")
                 else:
                     def publish(scores):
                         if not isinstance(scores, dict):
@@ -1011,18 +1087,33 @@ def show_scorecards():
         if generated_export_error:
             st.warning(generated_export_error)
         elif not generated_export_df.empty:
-            export_df = pd.concat([export_df, generated_export_df], ignore_index=True)
-            st.caption(
-                f"Workbook export includes generated scorecard: {generated_export_df['Course'].iloc[0]} "
-                f"({generated_export_df['Month'].iloc[0]}) with {len(generated_export_df)} players."
-            )
+            if not players_available:
+                st.error("Player data is unavailable; the generated scorecard cannot be included.")
+            else:
+                blocked = _blocked_archived_scores(
+                    [{"name": name} for name in generated_export_df["Name"]],
+                    players_data, goam_scores, generated_export_df["Month"].iloc[0],
+                )
+                if blocked:
+                    st.error(f"Archived players cannot be added to a new round: {', '.join(blocked)}.")
+                else:
+                    export_df = pd.concat([export_df, generated_export_df], ignore_index=True)
+                    st.caption(
+                        f"Workbook export includes generated scorecard: {generated_export_df['Course'].iloc[0]} "
+                        f"({generated_export_df['Month'].iloc[0]}) with {len(generated_export_df)} players."
+                    )
 
     # Export workbook
     st.subheader("💾 Export updated GOAM workbook")
 
-    ips_table = GOAMCalculator.build_ips_leaderboard(export_df)
-    strokes_table = GOAMCalculator.build_strokes_leaderboard(export_df)
-    liv_table = GOAMCalculator.build_liv_leaderboard(export_df)
+    if not players_available:
+        st.warning("Workbook export is unavailable until player data is restored.")
+        return
+    _warn_ambiguous_score_names(export_df, players_data)
+    linked_export_df = _linked_score_names(export_df, players_data)
+    ips_table = GOAMCalculator.build_ips_leaderboard(linked_export_df)
+    strokes_table = GOAMCalculator.build_strokes_leaderboard(linked_export_df)
+    liv_table = GOAMCalculator.build_liv_leaderboard(linked_export_df)
 
     export_course_sheets = GOAMCalculator.split_by_course(export_df)
 

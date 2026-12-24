@@ -25,7 +25,7 @@ values before saving. Failed lookups can be retried or entered manually;
 players joining later can be processed the same way. A lookup uses the index
 available at the time, not a historical snapshot; drafts are not automatically
 confirmed and cannot substitute for a fresh final lookup or manual entry.
-Changing a cap or membership number in User Data, or changing an imported cap,
+Changing a cap or membership number in Player Manager, or changing an imported cap,
 marks it unconfirmed until it is confirmed through Annual HI Caps.
 
 From 2027, HNA lookups use confirmed caps stored in GOAM; batch lookup ignores
@@ -34,6 +34,22 @@ lack a confirmed cap for the current year have no GOAM handicap calculated.
 Lookups use the lower of the current HNA index and the annual cap. Direct score entry
 requires the calculated course handicap to be entered; the cap is not a
 course handicap.
+
+Admins can add, edit, archive and restore player records in **Admin > Player
+Manager**. Player records do not create or disable login accounts. Archived
+players retain their accounts, scores and pairing history, but are excluded
+from new pairings, new score entry and cap updates. Existing rounds can still
+be corrected for players already recorded in them.
+
+Name and nickname corrections retain former names as identity aliases; stored
+historical scorecards and pairings are not rewritten. Standings and profiles
+link unambiguous aliases to the current player name. Ambiguous recorded names
+are reported instead of being assigned to a player automatically. A player
+rename does not change their login username or account details.
+
+Player imports preserve archived records and player name history. A full
+player import cannot omit active players: include them or archive them first.
+Archived records omitted from a full import are retained.
 
 The Course Map uses optional `Latitude` and `Longitude` columns in
 `Course_Information.xlsx` (decimal degrees). Include both values for each

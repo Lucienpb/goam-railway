@@ -19,7 +19,7 @@ def _pending_players(players, year):
     return [
         (position, player)
         for position, player in enumerate(players)
-        if confirmed_cap(player, year) is None
+        if not player.get("archived") and confirmed_cap(player, year) is None
     ]
 
 
@@ -93,7 +93,7 @@ def show_annual_caps_page():
         )
         st.caption(
             "Players joining later use their index when they join. Saved caps are not "
-            "looked up again; correct an existing cap in User Data before preparing it again."
+            "looked up again; correct an existing cap in Player Manager before preparing it again."
         )
     players, version = read_document("data/players.json")
     if not isinstance(players, list) or not players:
