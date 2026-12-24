@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 from backend.goam_loader import GOAMLoader
 from backend.goam_rounds import GOAMRounds
 from backend.goam_calculator import GOAMCalculator
+from utils.annual_caps import CAPS_START_YEAR, current_goam_year
 from utils.json_utils import load_json, save_json
 from utils.storage import update_document
 
@@ -781,7 +782,10 @@ def show_scorecards():
                     "Strokes": None,
                     "IPS": None,
                     "LIV": str(player.get("team", "")).strip(),
-                    "Handicap": _to_int_or_none(player.get("handicap_index")),
+                    "Handicap": (
+                        None if current_goam_year() >= CAPS_START_YEAR
+                        else _to_int_or_none(player.get("handicap_index"))
+                    ),
                 })
 
     direct_month = st.text_input(
@@ -801,6 +805,8 @@ def show_scorecards():
         player_rows,
         columns=["Name", "Strokes", "IPS", "LIV", "Handicap"],
     )
+    if current_goam_year() >= CAPS_START_YEAR:
+        st.caption("Enter each player's calculated course handicap; an index cap is not a course handicap.")
     direct_editor = st.data_editor(
         direct_df,
         hide_index=True,

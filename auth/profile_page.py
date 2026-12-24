@@ -8,6 +8,7 @@ from auth.auth import (
 )
 from backend.goam_calculator import GOAMCalculator
 from utils.json_utils import load_json
+from utils.annual_caps import CAPS_START_YEAR, confirmed_cap, current_goam_year
 
 
 def show_profile_page(username):
@@ -36,8 +37,11 @@ def show_profile_page(username):
             (p for p in players if p.get("name", "").lower() == player_name.lower()), {}
         )
         st.text(f"HNA Membership: {user.get('hna_number') or player.get('membership', 'N/A')}")
+        year = current_goam_year()
+        cap = confirmed_cap(player, year) if year >= CAPS_START_YEAR else player.get("handicap_index")
+        cap_display = cap if cap is not None else f"Awaiting {year} confirmation"
         st.markdown(
-            f"📏 **Handicap Index Cap:** {player.get('handicap_index', 'N/A')}  "
+            f"📏 **Handicap Index Cap:** {cap_display}  "
             f"🏌️ **LIV Team:** {player.get('team', 'N/A')}"
         )
         season = GOAMCalculator.build_from_json(load_json("data/goam_scores.json"))

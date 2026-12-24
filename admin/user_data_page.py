@@ -1,4 +1,5 @@
 import streamlit as st
+from utils.annual_caps import preserve_cap_metadata
 from utils.storage import read_document, save_versioned
 
 FIELDS = ["name", "membership", "handicap_index", "team", "email", "Nick1", "Nick2", "Nick3", "Nick4"]
@@ -58,7 +59,7 @@ def show_user_data_page():
                 nick4 = st.text_input("Nick4", value=player.get("Nick4", ""), key=f"nick4_{i}")
 
             if st.button("💾 Save", key=f"save_{i}"):
-                updated_players[players.index(player)] = {
+                updated_players[players.index(player)] = preserve_cap_metadata(player, {
                     "name": name,
                     "membership": membership,
                     "handicap_index": handicap_index,
@@ -68,7 +69,7 @@ def show_user_data_page():
                     "Nick2": nick2,
                     "Nick3": nick3,
                     "Nick4": nick4,
-                }
+                })
                 _save_players(updated_players, sha)
                 st.success(f"{name} saved successfully.")
                 st.rerun()

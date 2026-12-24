@@ -7,6 +7,8 @@ from admin.data_manager_page import (
     convert_course_excel_to_json,
     convert_goam_scores_workbook_to_json,
     convert_players_excel_to_json,
+    full_load_players,
+    delta_load_players,
     _validate_scores_csv,
 )
 from apps.scores_app import _build_direct_round_players
@@ -45,6 +47,27 @@ class DataManagerUploadTests(unittest.TestCase):
         self.assertEqual(player["membership"], "00123")
         self.assertEqual(player["source_fields"]["Division"], "A")
         self.assertNotIn("HNA Password", player["source_fields"])
+
+    def test_player_import_preserves_only_matching_confirmed_caps(self):
+        frame = pd.DataFrame([{
+            "Name": "Example Player", "membership_number": "00123",
+            "Handicap Index Cap": "10", "Email": "",
+        }])
+        existing = [{
+            "name": "Example Player", "membership": "00123", "handicap_index": 10.0,
+            "handicap_cap_year": 2027, "handicap_cap_history": [{"year": 2027, "cap": 10.0}],
+        }]
+        with patch("admin.data_manager_page.read_document", return_value=(existing, 1)), \
+             patch("admin.data_manager_page.save_versioned") as save:
+            full_load_players(frame)
+        self.assertEqual(save.call_args.args[1][0]["handicap_cap_year"], 2027)
+
+        with patch("admin.data_manager_page.read_document", return_value=(existing * 2, 1)), \
+             patch("admin.data_manager_page.save_versioned") as save:
+            full_load_players(frame)
+            self.assertNotIn("handicap_cap_year", save.call_args.args[1][0])
+            with self.assertRaisesRegex(ValueError, "duplicate membership"):
+                delta_load_players(frame)
 
     @patch("admin.data_manager_page._load_valid_course_names", return_value=["Example"])
     def test_csv_style_score_table_uses_month_and_course_columns(self, _courses):

@@ -5,6 +5,7 @@ from pathlib import Path
 import streamlit as st
 
 from admin.data_manager_page import show_data_manager_page
+from admin.annual_caps_page import show_annual_caps_page
 from admin.course_manager_page import show_course_manager_page
 from admin.user_data_page import show_user_data_page
 from apps.course_map import show_course_map
@@ -113,6 +114,7 @@ if role == "admin":
         "Course Manager": "course_manager",
         "Data Manager": "data",
         "User Data": "user_data",
+        "Annual HI Caps": "annual_caps",
     }
 
 for group, items in groups.items():
@@ -168,3 +170,5 @@ elif page == "data":
     show_data_manager_page()
 elif page == "user_data":
     show_user_data_page()
+elif page == "annual_caps":
+    show_annual_caps_page()

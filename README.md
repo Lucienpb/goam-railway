@@ -17,6 +17,21 @@ Excel membership numbers should be stored as text to preserve leading zeroes.
 Course handicaps in the calculator and HNA lookup use the full calculation and
 round to the nearest whole number, with half strokes rounded upwards.
 
+From 2027, admins can use **Admin > Annual HI Caps** from 31 January to
+retrieve current HNA indexes for players who still need a cap. Review the HNA
+names and proposed values, then confirm the caps to save. Failed lookups can
+be retried or entered manually; players joining later can be processed the same
+way. A lookup uses the index available at the time, not a historical snapshot.
+Changing a cap or membership number in User Data, or changing an imported cap,
+marks it unconfirmed until it is confirmed through Annual HI Caps.
+
+From 2027, HNA lookups use confirmed caps stored in GOAM; batch lookup ignores
+caps in the uploaded spreadsheet. Players who cannot be uniquely matched or
+lack a confirmed cap for the current year have no GOAM handicap calculated.
+Lookups use the lower of the current HNA index and the annual cap. Direct score entry
+requires the calculated course handicap to be entered; the cap is not a
+course handicap.
+
 The Course Map uses optional `Latitude` and `Longitude` columns in
 `Course_Information.xlsx` (decimal degrees). Include both values for each
 course; they may be repeated across tee rows. Existing locations are preserved

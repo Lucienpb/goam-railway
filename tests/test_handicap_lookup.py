@@ -11,6 +11,7 @@ from apps.handicap_lookup import (
     _course_handicap,
     _spreadsheet_rows,
     show_batch_lookup,
+    show_single_lookup,
 )
 from utils.handicap_scraper import HandicapLookupError, lookup_handicap
 
@@ -71,6 +72,30 @@ class HandicapScraperTests(unittest.TestCase):
 
 
 class BatchLookupTests(unittest.TestCase):
+    def test_single_lookup_uses_confirmed_cap_or_blocks_calculation(self):
+        tee = {"Slope Rating": 113, "Course Rating": 72, "Par": 72}
+        for cap_year, expected in ((2027, 10), (2026, None)):
+            with self.subTest(cap_year=cap_year):
+                ui = MagicMock()
+                ui.text_input.side_effect = ["user", "password", "001"]
+                ui.form_submit_button.return_value = True
+                players = [{
+                    "membership": "001", "handicap_index": 10.0,
+                    "handicap_cap_year": cap_year,
+                }]
+                with patch("apps.handicap_lookup.st", ui), \
+                     patch("apps.handicap_lookup._course_tee", return_value=tee), \
+                     patch("apps.handicap_lookup.current_goam_year", return_value=2027), \
+                     patch("apps.handicap_lookup.read_document", return_value=(players, 1)), \
+                     patch("apps.handicap_lookup.handicap_session"), \
+                     patch("apps.handicap_lookup.lookup_handicap", return_value=("Jane", 14.0)):
+                    show_single_lookup(None)
+                if expected is None:
+                    ui.metric.assert_not_called()
+                    ui.warning.assert_called_once()
+                else:
+                    ui.metric.assert_called_once_with("Course Handicap", expected)
+
     def test_course_handicap_rounds_half_up(self):
         tee = {"Slope Rating": 113, "Course Rating": 72.1, "Par": 72}
         self.assertEqual(_course_handicap(10.4, tee), 11)
@@ -82,6 +107,10 @@ class BatchLookupTests(unittest.TestCase):
             _batch_columns(pd.DataFrame({"membership": ["1"]}))
         with self.assertRaisesRegex(ValueError, "no player rows"):
             _batch_columns(pd.DataFrame(columns=["Membership", "Cap"]))
+        self.assertEqual(
+            _batch_columns(pd.DataFrame({"Membership": ["1"]}), require_cap=False),
+            ("Membership", None, None),
+        )
 
     def test_caps_results_including_zero(self):
         with patch("apps.handicap_lookup.lookup_handicap", return_value=("Jane", 0.0)):
@@ -126,7 +155,8 @@ class BatchLookupTests(unittest.TestCase):
             "Club": "GOAM",
         }])
 
-    def test_batch_export_persists_spreadsheet_and_results(self):
+    @patch("apps.handicap_lookup.current_goam_year", return_value=2026)
+    def test_batch_export_persists_spreadsheet_and_results(self, _year):
         frame = pd.DataFrame({
             "Membership": ["00123", "00456"],
             "Cap": [10, 12],
@@ -168,7 +198,8 @@ class BatchLookupTests(unittest.TestCase):
         self.assertEqual(rows[2][columns["status"]], "Search failed.")
         ui.warning.assert_called_once()
 
-    def test_batch_lookup_failure_is_retained_in_history(self):
+    @patch("apps.handicap_lookup.current_goam_year", return_value=2026)
+    def test_batch_lookup_failure_is_retained_in_history(self, _year):
         uploaded = io.BytesIO(b"spreadsheet")
         frame = pd.DataFrame({"Membership": ["00123"], "Cap": [10]})
         ui = MagicMock()
@@ -184,6 +215,52 @@ class BatchLookupTests(unittest.TestCase):
 
         complete_run.assert_called_once_with(42, [], "failed")
         ui.error.assert_called_once_with("Login failed.")
+
+    def test_batch_uses_confirmed_current_year_cap_and_blocks_missing(self):
+        frame = pd.DataFrame({"Membership": ["001", "002"], "Cap": [50, 50]})
+        players = [
+            {"name": "Jane", "membership": "001", "handicap_index": 10, "handicap_cap_year": 2027},
+            {"name": "John", "membership": "002", "handicap_index": 12, "handicap_cap_year": 2026},
+        ]
+        ui = MagicMock()
+        ui.text_input.side_effect = ["user", "password"]
+        ui.file_uploader.return_value = io.BytesIO(b"spreadsheet")
+        ui.form_submit_button.return_value = True
+        with patch("apps.handicap_lookup.st", ui), \
+             patch("apps.handicap_lookup.current_goam_year", return_value=2027), \
+             patch("apps.handicap_lookup.read_uploaded_table", return_value=frame), \
+             patch("apps.handicap_lookup.read_document", return_value=(players, 1)), \
+             patch("apps.handicap_lookup.handicap_session"), \
+             patch("apps.handicap_lookup.lookup_handicap", return_value=("Jane", 14.0)) as lookup, \
+             patch("apps.handicap_lookup.create_handicap_lookup_run", return_value=42), \
+             patch("apps.handicap_lookup.complete_handicap_lookup_run") as complete:
+            show_batch_lookup(None)
+        results = complete.call_args.args[1]
+        self.assertEqual(results[0]["cap"], 10)
+        self.assertEqual(results[0]["final_index"], 10)
+        self.assertIsNone(results[1]["final_index"])
+        self.assertIn("confirmed 2027 cap", results[1]["status"])
+        lookup.assert_called_once()
+
+    def test_batch_discards_results_when_player_caps_change_during_lookup(self):
+        frame = pd.DataFrame({"Membership": ["001"]})
+        players = [{"membership": "001", "handicap_index": 10, "handicap_cap_year": 2027}]
+        ui = MagicMock()
+        ui.text_input.side_effect = ["user", "password"]
+        ui.file_uploader.return_value = io.BytesIO(b"spreadsheet")
+        ui.form_submit_button.return_value = True
+        with patch("apps.handicap_lookup.st", ui), \
+             patch("apps.handicap_lookup.current_goam_year", return_value=2027), \
+             patch("apps.handicap_lookup.read_uploaded_table", return_value=frame), \
+             patch("apps.handicap_lookup.read_document", side_effect=[(players, 1), (players, 2)]), \
+             patch("apps.handicap_lookup.handicap_session"), \
+             patch("apps.handicap_lookup.lookup_handicap", return_value=("Jane", 14.0)), \
+             patch("apps.handicap_lookup.create_handicap_lookup_run", return_value=42), \
+             patch("apps.handicap_lookup.complete_handicap_lookup_run") as complete:
+            show_batch_lookup(None)
+        self.assertEqual(complete.call_args.args[2], "failed")
+        ui.error.assert_called_once()
+        ui.download_button.assert_not_called()
 
 
 if __name__ == "__main__":

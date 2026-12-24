@@ -4,10 +4,12 @@
 
 import streamlit as st
 import pandas as pd
+from collections import Counter
 from datetime import datetime
 import math
 
 from utils.storage import read_document, save_versioned
+from utils.annual_caps import preserve_cap_metadata
 from utils.spreadsheet_utils import read_uploaded_sheets, read_uploaded_table
 
 # -------------------------------------------------------------------
@@ -218,7 +220,16 @@ def convert_players_excel_to_json(df):
 
 def full_load_players(df: pd.DataFrame):
     data = convert_players_excel_to_json(df)
-    _, sha = read_document("data/players.json")
+    existing, sha = read_document("data/players.json")
+    incoming_counts = Counter(p["membership"] for p in data)
+    if any(count > 1 for count in incoming_counts.values()):
+        raise ValueError("Player imports cannot contain duplicate membership numbers.")
+    existing_counts = Counter(p["membership"] for p in (existing or []))
+    existing_map = {
+        p["membership"]: p for p in (existing or [])
+        if existing_counts[p["membership"]] == 1
+    }
+    data = [preserve_cap_metadata(existing_map.get(p["membership"]), p) for p in data]
     save_versioned("data/players.json", data, sha=sha)
 
 def delta_load_players(df: pd.DataFrame):
@@ -227,11 +238,16 @@ def delta_load_players(df: pd.DataFrame):
         existing = []
 
     incoming = convert_players_excel_to_json(df)
+    if (
+        len({p["membership"] for p in existing}) != len(existing)
+        or len({p["membership"] for p in incoming}) != len(incoming)
+    ):
+        raise ValueError("Player data contains duplicate membership numbers; resolve them before merging.")
 
     existing_map = {p["membership"]: p for p in existing}
 
     for p in incoming:
-        existing_map[p["membership"]] = p
+        existing_map[p["membership"]] = preserve_cap_metadata(existing_map.get(p["membership"]), p)
 
     merged = list(existing_map.values())
     save_versioned("data/players.json", merged, sha=sha)
