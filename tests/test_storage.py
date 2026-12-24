@@ -254,6 +254,7 @@ class NavigationTests(unittest.TestCase):
         with patch("utils.storage.initialize"), \
                  patch("auth.auth.get_user", return_value={"verified": True, "role": "admin"}) as get_user_mock, \
                  patch("auth.profile_page.show_profile_page"), \
+                 patch("apps.course_map.show_course_map") as course_map_mock, \
                  patch("apps.scores_app.run_scores_app") as scores_mock, \
                  patch("apps.pairing_app.run") as pairings_mock, \
                  patch("apps.handicap_lookup.show_batch_lookup") as batch_mock, \
@@ -268,6 +269,8 @@ class NavigationTests(unittest.TestCase):
                     [expander.label for expander in app.sidebar.expander],
                     ["📘 Scores", "🏌️ Handicap", "⛳ Pairings", "🛠️ Admin"],
                 )
+                self.assertIn("Course Map", [button.label for button in app.sidebar.expander[3].button])
+                self.assertNotIn("Course Map", [button.label for button in app.sidebar.expander[1].button])
 
                 next(button for button in app.sidebar.button if button.label == "Scorecards").click().run()
                 self.assertFalse(app.exception)
@@ -278,6 +281,9 @@ class NavigationTests(unittest.TestCase):
                 next(button for button in app.sidebar.button if button.label == "Batch Lookup").click().run()
                 self.assertFalse(app.exception)
                 batch_mock.assert_called_once_with(None)
+                next(button for button in app.sidebar.button if button.label == "Course Map").click().run()
+                self.assertFalse(app.exception)
+                course_map_mock.assert_called_once_with(get_user_mock.return_value)
 
                 get_user_mock.return_value["role"] = "member"
                 app.run()
@@ -285,7 +291,9 @@ class NavigationTests(unittest.TestCase):
                 self.assertNotIn("🛠️ Admin", [expander.label for expander in app.sidebar.expander])
                 self.assertNotIn("4-Ball Generation", [button.label for button in app.sidebar.button])
                 self.assertNotIn("Batch Lookup", [button.label for button in app.sidebar.button])
+                self.assertNotIn("Course Map", [button.label for button in app.sidebar.button])
                 self.assertEqual(batch_mock.call_count, 1)
+                self.assertEqual(course_map_mock.call_count, 1)
 
 
 class RegistrationTests(unittest.TestCase):

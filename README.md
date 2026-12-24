@@ -51,7 +51,7 @@ Player imports preserve archived records and player name history. A full
 player import cannot omit active players: include them or archive them first.
 Archived records omitted from a full import are retained.
 
-The Course Map uses optional `Latitude` and `Longitude` columns in
+The admin-only Course Map uses optional `Latitude` and `Longitude` columns in
 `Course_Information.xlsx` (decimal degrees). Include both values for each
 course; they may be repeated across tee rows. Existing locations are preserved
 when a full course-data upload omits the coordinate columns. Hover over a map

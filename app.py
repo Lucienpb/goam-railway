@@ -102,7 +102,6 @@ groups = {
     "🏌️ Handicap": {
         "Single Player Lookup": "handicap_single",
         "Calculator": "handicap",
-        "Course Map": "course_map",
     },
     "⛳ Pairings": {"Matrix": "matrix"},
 }
@@ -112,6 +111,7 @@ if role == "admin":
     groups["🛠️ Admin"] = {
         "User Management": "users",
         "Course Manager": "course_manager",
+        "Course Map": "course_map",
         "Data Manager": "data",
         "Player Manager": "user_data",
         "Annual HI Caps": "annual_caps",
