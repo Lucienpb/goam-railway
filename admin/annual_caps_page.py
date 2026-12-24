@@ -23,7 +23,7 @@ def _pending_players(players, year):
     ]
 
 
-def _prepare_preview(players, version, year, page=None):
+def _prepare_preview(players, version, year, page=None, provisional=False):
     pending = _pending_players(players, year)
     memberships = [
         str(player.get("membership") or "").strip() for _, player in pending
@@ -40,6 +40,7 @@ def _prepare_preview(players, version, year, page=None):
             "hna_name": "",
             "status": "Enter a cap manually.",
             "cap": None,
+            "draft": player.get("handicap_cap_drafts", {}).get(str(year), {}).get("cap"),
         }
         if page is not None:
             if not membership:
@@ -60,6 +61,7 @@ def _prepare_preview(players, version, year, page=None):
         "players": players,
         "version": version,
         "year": year,
+        "provisional": provisional,
         "rows": rows,
         "prepared_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -68,21 +70,29 @@ def _prepare_preview(players, version, year, page=None):
 def show_annual_caps_page():
     st.title("Annual Handicap Index Caps")
     today = current_goam_date()
-    year = today.year
-    if year < CAPS_START_YEAR:
-        st.info("Annual cap updates will be available from 31 January 2027.")
+    years = [today.year] if today.year >= CAPS_START_YEAR else []
+    if today.month >= 11 and today.year + 1 >= CAPS_START_YEAR:
+        years.append(today.year + 1)
+    if not years:
+        st.info(f"Provisional {CAPS_START_YEAR} caps can be prepared from November {CAPS_START_YEAR - 1}.")
         return
-    if (today.month, today.day) < (1, 31):
-        st.info(f"Annual cap updates for {year} are available from 31 January.")
-        return
-    st.info(
-        f"Set {year} caps from each player's current HNA index at the end of January. "
-        "A lookup uses the index available at the time it runs, not a historical index."
-    )
-    st.caption(
-        "Players joining later use their index when they join. Saved caps are not "
-        "looked up again; correct an existing cap in User Data before preparing it again."
-    )
+    year = st.selectbox("Cap year", years)
+    provisional = year > today.year or (today.month, today.day) < (1, 31)
+    if provisional:
+        st.info(
+            f"{year} caps are provisional. You can refresh them until 31 January {year}; "
+            "they do not replace the current cap. On or after 31 January, retrieve and "
+            "confirm the current HNA index to set the final cap."
+        )
+    else:
+        st.info(
+            f"Set {year} caps from each player's current HNA index. A lookup uses "
+            "the index available at the time it runs, not a historical index."
+        )
+        st.caption(
+            "Players joining later use their index when they join. Saved caps are not "
+            "looked up again; correct an existing cap in User Data before preparing it again."
+        )
     players, version = read_document("data/players.json")
     if not isinstance(players, list) or not players:
         st.warning("No player records are available.")
@@ -93,6 +103,17 @@ def show_annual_caps_page():
         st.success(message)
     if not pending:
         return
+
+    if provisional:
+        st.dataframe(pd.DataFrame([
+            {
+                "Player": player.get("name", ""),
+                "Membership": player.get("membership", ""),
+                "Provisional cap": player.get("handicap_cap_drafts", {}).get(str(year), {}).get("cap"),
+                "Recorded at (UTC)": player.get("handicap_cap_drafts", {}).get(str(year), {}).get("recorded_at"),
+            }
+            for _, player in pending
+        ]), hide_index=True)
 
     with st.form("annual_cap_lookup", clear_on_submit=True):
         username = st.text_input("HNA Membership Number")
@@ -107,7 +128,7 @@ def show_annual_caps_page():
             try:
                 with st.spinner("Looking up pending players on HNA..."):
                     with handicap_session(username.strip(), password) as page:
-                        preview = _prepare_preview(players, version, year, page)
+                        preview = _prepare_preview(players, version, year, page, provisional)
             except HandicapLookupError as exc:
                 st.error(str(exc))
             else:
@@ -115,13 +136,14 @@ def show_annual_caps_page():
                 st.session_state.pop(_EDITOR, None)
 
     if st.button("Prepare manual cap entries"):
-        st.session_state[_PREVIEW] = _prepare_preview(players, version, year)
+        st.session_state[_PREVIEW] = _prepare_preview(players, version, year, provisional=provisional)
         st.session_state.pop(_EDITOR, None)
 
     preview = st.session_state.get(_PREVIEW)
     if not preview:
         return
-    if preview["year"] != year or preview["version"] != version:
+    if (preview["year"] != year or preview["version"] != version
+            or preview["provisional"] != provisional):
         st.warning("Player data or the year changed. Prepare the cap update again.")
         return
     st.subheader("Review proposed caps")
@@ -133,6 +155,7 @@ def show_annual_caps_page():
             "Player": row["name"],
             "Membership": row["membership"],
             "HNA name": row["hna_name"],
+            "Existing draft": row["draft"],
             "Status": row["status"],
             "Proposed cap": row["cap"],
         }
@@ -143,7 +166,7 @@ def show_annual_caps_page():
         frame,
         key=_EDITOR,
         hide_index=True,
-        disabled=["Player", "Membership", "HNA name", "Status"],
+        disabled=["Player", "Membership", "HNA name", "Existing draft", "Status"],
         column_config={"Proposed cap": st.column_config.NumberColumn(format="%.1f")},
     )
     if st.button("Confirm and save entered caps"):
@@ -162,7 +185,7 @@ def show_annual_caps_page():
             return
         updated = apply_cap_updates(
             preview["players"], updates, year, datetime.now(timezone.utc).isoformat(),
-            st.session_state.username,
+            st.session_state.username, provisional=provisional,
         )
         try:
             save_versioned("data/players.json", updated, sha=preview["version"])
@@ -171,7 +194,8 @@ def show_annual_caps_page():
             return
         st.session_state.pop(_PREVIEW, None)
         st.session_state.pop(_EDITOR, None)
+        kind = "provisional cap(s)" if provisional else "confirmed cap(s)"
         st.session_state["annual_cap_message"] = (
-            f"Saved {len(updates)} cap(s). Remaining players can be retried or entered manually."
+            f"Saved {len(updates)} {kind}. Remaining players can be retried or entered manually."
         )
         st.rerun()

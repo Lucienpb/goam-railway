@@ -17,11 +17,14 @@ Excel membership numbers should be stored as text to preserve leading zeroes.
 Course handicaps in the calculator and HNA lookup use the full calculation and
 round to the nearest whole number, with half strokes rounded upwards.
 
-From 2027, admins can use **Admin > Annual HI Caps** from 31 January to
-retrieve current HNA indexes for players who still need a cap. Review the HNA
-names and proposed values, then confirm the caps to save. Failed lookups can
-be retried or entered manually; players joining later can be processed the same
-way. A lookup uses the index available at the time, not a historical snapshot.
+Admins can use **Admin > Annual HI Caps** to retrieve and refresh provisional
+caps for the coming year from November, and during January before the 31st.
+These drafts do not replace the current year's caps. From 31 January, retrieve
+and confirm the current HNA indexes to set final caps. Review HNA names and
+values before saving. Failed lookups can be retried or entered manually;
+players joining later can be processed the same way. A lookup uses the index
+available at the time, not a historical snapshot; drafts are not automatically
+confirmed and cannot substitute for a fresh final lookup or manual entry.
 Changing a cap or membership number in User Data, or changing an imported cap,
 marks it unconfirmed until it is confirmed through Annual HI Caps.
 

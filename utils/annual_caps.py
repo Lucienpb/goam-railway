@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 
 CAPS_START_YEAR = 2027
-_CAP_FIELDS = ("handicap_cap_year", "handicap_cap_history")
+_CAP_FIELDS = ("handicap_cap_year", "handicap_cap_history", "handicap_cap_drafts")
 
 
 def current_goam_date():
@@ -39,15 +39,29 @@ def preserve_cap_metadata(previous, incoming):
         or incoming.get("membership") != previous.get("membership")
     ):
         result.pop("handicap_cap_year", None)
+    if incoming.get("membership") != previous.get("membership"):
+        result.pop("handicap_cap_drafts", None)
     return result
 
 
-def apply_cap_updates(players, updates, year, recorded_at, username):
+def apply_cap_updates(players, updates, year, recorded_at, username, provisional=False):
     updated = list(players)
     for position, cap, source in updates:
         if not math.isfinite(cap):
             raise ValueError("A handicap cap must be a finite number.")
         player = dict(updated[position])
+        drafts = dict(player.get("handicap_cap_drafts", {}))
+        record = {
+            "cap": cap,
+            "source": source,
+            "recorded_at": recorded_at,
+            "recorded_by": username,
+        }
+        if provisional:
+            drafts[str(year)] = record
+            player["handicap_cap_drafts"] = drafts
+            updated[position] = player
+            continue
         history = list(player.get("handicap_cap_history", []))
         if not history and player.get("handicap_index") is not None:
             history.append({
@@ -55,16 +69,15 @@ def apply_cap_updates(players, updates, year, recorded_at, username):
                 "cap": player["handicap_index"],
                 "source": "previous",
             })
-        history.append({
-            "year": year,
-            "cap": cap,
-            "source": source,
-            "recorded_at": recorded_at,
-            "recorded_by": username,
-        })
+        history.append({"year": year, **record})
         player["handicap_index"] = cap
         player["handicap_cap_year"] = year
         player["handicap_cap_history"] = history
+        drafts.pop(str(year), None)
+        if drafts:
+            player["handicap_cap_drafts"] = drafts
+        else:
+            player.pop("handicap_cap_drafts", None)
         updated[position] = player
     return updated
 
