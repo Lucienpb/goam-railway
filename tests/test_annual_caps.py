@@ -1,6 +1,6 @@
 import unittest
 from datetime import date
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from streamlit.testing.v1 import AppTest
 
@@ -80,12 +80,16 @@ class AnnualCapTests(unittest.TestCase):
         with patch("admin.annual_caps_page.lookup_handicap", side_effect=[
             ("Jane Smith", 0.0), HandicapLookupError("HNA failed.")
         ]) as lookup:
-            preview = _prepare_preview(players, 7, 2027, page=object())
+            progress = MagicMock()
+            preview = _prepare_preview(players, 7, 2027, page=object(), on_progress=progress)
         self.assertEqual(lookup.call_count, 2)
         self.assertEqual(preview["rows"][0]["cap"], 0.0)
         self.assertIn("Duplicate", preview["rows"][1]["status"])
         self.assertEqual(preview["rows"][3]["status"], "HNA failed.")
         self.assertIsNone(player_caps_by_membership(players, 2027)["002"])
+        self.assertEqual(progress.call_args_list, [
+            call(1, 4), call(2, 4), call(3, 4), call(4, 4),
+        ])
 
     def test_nonfinite_cap_is_rejected(self):
         with self.assertRaises(ValueError):

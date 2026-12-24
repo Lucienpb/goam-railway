@@ -23,7 +23,7 @@ def _pending_players(players, year):
     ]
 
 
-def _prepare_preview(players, version, year, page=None, provisional=False):
+def _prepare_preview(players, version, year, page=None, provisional=False, on_progress=None):
     pending = _pending_players(players, year)
     memberships = [
         str(player.get("membership") or "").strip() for _, player in pending
@@ -57,6 +57,8 @@ def _prepare_preview(players, version, year, page=None, provisional=False):
                     result["cap"] = index
                     result["status"] = "Review HNA name and index." if index is not None else "HNA index pending."
         rows.append(result)
+        if on_progress is not None:
+            on_progress(len(rows), len(pending))
     return {
         "players": players,
         "version": version,
@@ -128,7 +130,13 @@ def show_annual_caps_page():
             try:
                 with st.spinner("Looking up pending players on HNA..."):
                     with handicap_session(username.strip(), password) as page:
-                        preview = _prepare_preview(players, version, year, page, provisional)
+                        progress = st.progress(0, text=f"Processed 0 of {len(pending)} players")
+                        preview = _prepare_preview(
+                            players, version, year, page, provisional,
+                            on_progress=lambda done, total: progress.progress(
+                                done / total, text=f"Processed {done} of {total} players"
+                            ),
+                        )
             except HandicapLookupError as exc:
                 st.error(str(exc))
             else:
